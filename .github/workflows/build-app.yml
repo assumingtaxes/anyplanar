@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-app-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -30,8 +34,8 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, name: windows }
-          - { os: macos-14, name: macos-apple-silicon }
-          - { os: macos-13, name: macos-intel }
+          - { os: macos-15, name: macos-apple-silicon }
+          - { os: macos-15-intel, name: macos-intel }
           - { os: ubuntu-22.04, name: linux }
     runs-on: ${{ matrix.os }}
     steps:

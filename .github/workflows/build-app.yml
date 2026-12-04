@@ -1,10 +1,13 @@
 # Builds the double-click desktop app for Windows, macOS (Apple silicon + Intel) and Linux,
 # runs a smoke test on each build, and uploads them as downloadable artifacts.
-# Pushing a tag like v0.1.0 also publishes them as a GitHub release.
+# Pushing a tag like v0.1.0, or publishing a release on GitHub (Releases -> Draft a new release), also
+# attaches them to that release.
 name: Build app
 
 on:
   workflow_dispatch:
+  release:
+    types: [published]
   push:
     branches: ["main", "claude/**"]
     tags: ["v*"]
@@ -92,6 +95,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { path: artifacts, merge-multiple: true }
-      - env:
+      - name: Create the release, or add the files to one made on GitHub
+        env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" artifacts/* --repo "${{ github.repository }}" --title "anyplanar ${{ github.ref_name }}" --generate-notes
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --repo "$REPO" --clobber
+          else
+            gh release create "$TAG" artifacts/* --repo "$REPO" --title "anyplanar $TAG" --generate-notes
+          fi

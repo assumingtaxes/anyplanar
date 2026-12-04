@@ -1,8 +1,14 @@
 # 08 — Roadmap
 
+> **Status (December 2026):** M0 is done. The app milestone (below) is done: the whole loop runs end to
+> end with a real slicer (PrusaSlicer as a stand-in), with auto-rotation, ZAA on the residual and a final
+> collision check. M1 still needs a real Bambu Studio and a real print. See
+> [09-app.md](09-app.md#what-has-and-hasnt-been-verified).
+
 | milestone | goal | key work | done when |
 |---|---|---|---|
-| **M0 (this commit)** | research + scaffold | survey, P1S constraints, data, height field, clearance morphology, column-ramp field, warp/unwarp, ZAA unit, feed caps, `.gcode.3mf` repack, simulation, 22 tests | ✅ |
+| **M0** | research + scaffold | survey, P1S constraints, data, height field, clearance morphology, column-ramp field, warp/unwarp, ZAA unit, feed caps, `.gcode.3mf` repack, simulation, 22 tests | ✅ |
+| **App** | anyone can use it | job engine, safety check, Bambu Studio integration (CLI slice, open, post-processing hook), desktop app, installers via CI, 38 tests | ✅ (Bambu Studio parts untested on a real install) |
 | **M1 — first real slice** | prove the loop with the real slicer | install OrcaSlicer/Bambu Studio CLI (AppImage or Docker); slice `warped.3mf` with the flattened P1S profile; verify placement (`--arrange 0`, plate offset, extruder offset Y−2); unwarp; open in Bambu Studio; print `ramp` at 90° | a ramp printed conformally on a P1S |
 | **M2 — better field + residual** | cover more of the top surface | auto rotation in `plan`; ZAA on S − T chained after unwarp; multi-patch segmentation; QP field with time-ordered clearance (OSQP), lazy constraints | dome clamped volume ↓ ≥ 50 % in sim; rim RMS < planar |
 | **M3 — safety** | never crash the head | time-ordered collision simulator on the final G-code; travel lift from `Z_safe`; Z-accel check; CLI refuses unsafe output | collision check passes on all test parts; fails on a deliberately bad field |

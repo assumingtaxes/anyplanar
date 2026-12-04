@@ -1,0 +1,84 @@
+"""The final safety check must catch a nozzle or head that would hit printed material, and the
+batched unwarp must give the same moves as the per-move reference."""
+
+import numpy as np
+
+from anyplanar import engine, testmodels
+from anyplanar.geometry.clearance import printable_envelope
+from anyplanar.geometry.heightfield import HeightField, rasterize_upper_envelope
+from anyplanar.io import gcode as G
+from anyplanar.layers.field import build_column_ramp
+from anyplanar.safety import check_program
+from anyplanar.toolpath.toy_slicer import raster_gcode
+from anyplanar.toolpath.warp import unwarp_gcode, unwarp_moves
+
+
+def _wall(top: float, layer_h: float = 0.2) -> list[G.Line]:
+    """A planar wall 10 mm long at x = 100, printed up to ``top``."""
+    lines, layer = [], 0
+    z = layer_h
+    while z <= top + 1e-9:
+        lines.append(G.Line("", G.Move(100, 100, z, 100, 110, z, e=0.5, layer=layer)))
+        layer += 1
+        z += layer_h
+    return lines
+
+
+def _bent(x: float, z: float, layer: int) -> G.Line:
+    return G.Line("", G.Move(x, 95, z, x, 115, z, e=0.5, layer=layer), modified=True)
+
+
+def test_check_passes_clear_moves_and_catches_cone_hits():
+    head = engine.head_model("careful")
+    wall = _wall(6.0)
+    n = len(wall)
+    far = check_program(wall + [_bent(140.0, 2.0, n)], head, expected_max_z=6.0)
+    assert far.ok and far.collision_points == 0 and far.checked_points > 0
+    # 2 mm beside a 6 mm wall at z = 2: the nozzle cone (about 2.1 mm high there) hits the wall
+    near = check_program(wall + [_bent(102.0, 2.0, n)], head, expected_max_z=6.0)
+    assert not near.ok and near.collision_points > 0 and near.worst_collision_mm > 1.0
+
+
+def test_check_catches_tip_below_earlier_layers():
+    head = engine.head_model("careful")
+    wall = _wall(3.0)
+    r = check_program(wall + [_bent(100.0, 2.0, len(wall))], head, expected_max_z=3.0)
+    assert not r.ok and r.worst_collision_mm > 0.9
+
+
+def test_check_catches_body_box_hits():
+    head = engine.head_model("careful")
+    wall = _wall(12.0)
+    # 7 mm in front of the nozzle the silicone sock is clear, but the fan duct outlets
+    # (5 mm above the tip, 10-24 mm to the side) pass over a 12 mm wall at z = 2
+    r = check_program(wall + [_bent(85.0, 2.0, len(wall))], head, expected_max_z=12.0)
+    assert not r.ok
+
+
+def test_check_flags_out_of_plate_and_too_high():
+    head = engine.head_model("careful")
+    r = check_program([_bent(300.0, 2.0, 0)], head, expected_max_z=2.0)
+    assert not r.ok and any("plate" in p for p in r.problems)
+    r = check_program([_bent(100.0, 9.0, 0)], head, expected_max_z=2.0)
+    assert not r.ok and any("higher" in p for p in r.problems)
+
+
+def test_batched_unwarp_matches_per_move(toy_profile):
+    m = testmodels.wave(n=40)
+    hf = rasterize_upper_envelope(m, res=0.5)
+    T = printable_envelope(hf.z, 0.5, toy_profile, layer_allowance=0.2)
+    f = build_column_ramp(HeightField(hf.grid, T), 0.2, 0.08, 0.28)
+    X, Y = hf.grid.centers()
+    Sw = np.where(np.isnan(hf.z), np.nan, f.to_slicer(X, Y, np.nan_to_num(hf.z, nan=-1)))
+    lines = G.parse(raster_gcode(HeightField(hf.grid, Sw), 0.2, line_w=0.5))
+    got = [ln.move for ln in unwarp_gcode(lines, f, max_seg=0.5) if ln.move is not None]
+    ref = []
+    for ln in lines:
+        mv = ln.move
+        if mv is None:
+            continue
+        ref += [mv] if max(mv.z0, mv.z1) <= f.z_base else unwarp_moves(mv, f, 0.5)
+    assert len(got) == len(ref)
+    a = np.array([(s.x0, s.y0, s.z0, s.x1, s.y1, s.z1, s.e) for s in got])
+    b = np.array([(s.x0, s.y0, s.z0, s.x1, s.y1, s.z1, s.e) for s in ref])
+    assert np.allclose(a, b, atol=1e-9)

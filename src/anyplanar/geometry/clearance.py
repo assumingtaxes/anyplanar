@@ -149,22 +149,32 @@ class ToolheadModel:
     tip_flat_radius: float
     cone: tuple[tuple[float, float], ...]  # (r, h) points of the nozzle cone, h non-decreasing
     boxes: tuple[Box, ...] = ()
-    margin: float = 0.3  # subtracted from every body/cone height (never from the tip flat)
+    margin: float = 0.3  # subtracted from every body box height (sock, ducts, fan, housing ...)
     max_relevant_height: float = 20.0  # boxes higher than this never matter for relief this small
     meta: dict = field(default_factory=dict, compare=False, hash=False)
+    # The nozzle cone is a precisely machined part, so it gets its own (default: no) margin. Its
+    # near-tip contact with fresh material is governed by the layer allowance instead.
+    cone_margin: float = 0.0
 
     @classmethod
     def load(cls, path: str | Path) -> "ToolheadModel":
         d = json.loads(Path(path).read_text())
         boxes = tuple(Box(b["name"], b["x"][0], b["x"][1], b["y"][0], b["y"][1], b["z"]) for b in d.get("boxes", []))
         return cls(d["id"], d["nozzle"]["tip_flat_radius_mm"], tuple(map(tuple, d["nozzle"]["cone_mm"])), boxes,
-                   d.get("collision_margin_mm", 0.3), d.get("max_relevant_height_mm", 20.0), meta=d)
+                   d.get("collision_margin_mm", 0.3), d.get("max_relevant_height_mm", 20.0), meta=d,
+                   cone_margin=d.get("cone_margin_mm", 0.0))
 
     def _cone_with_margin(self) -> list[tuple[float, float]]:
-        cone = [(r, 0.0 if r <= self.tip_flat_radius else max(h - self.margin, 0.0)) for r, h in self.cone]
-        for i in range(1, len(cone)):  # keep non-decreasing after the margin clamp
-            cone[i] = (cone[i][0], max(cone[i][1], cone[i - 1][1]))
-        return cone
+        """The cone lowered by ``cone_margin`` (clamped at the tip height). Sampled densely first:
+        subtracting the margin only at the profile's corner points and interpolating between
+        them would put the lowered cone *above* C - margin wherever a corner gets clamped."""
+        rs = np.array([p[0] for p in self.cone], float)
+        hs = np.array([p[1] for p in self.cone], float)
+        r = np.unique(np.concatenate([rs, np.arange(rs[0], rs[-1], 0.02)]))
+        h = np.maximum(np.interp(r, rs, hs) - self.cone_margin, 0.0)
+        h[r <= self.tip_flat_radius] = 0.0
+        h = np.maximum.accumulate(h)  # non-decreasing
+        return [(float(a), float(b)) for a, b in zip(r, h)]
 
     def clearance(self, dx, dy) -> np.ndarray:
         """Evaluate C(dx, dy) with the margin applied (for plots and tests)."""
@@ -181,13 +191,19 @@ class ToolheadModel:
         return c
 
     def components(self, res: float) -> list[tuple]:
-        comps = _cone_disks(self.tip_flat_radius, self._cone_with_margin(), res, dz=0.05)
+        cone, body = self.components_split(res)
+        return cone + body
+
+    def components_split(self, res: float) -> tuple[list[tuple], list[tuple]]:
+        """(nozzle cone components, body box components) for the morphology filters."""
+        cone = _cone_disks(self.tip_flat_radius, self._cone_with_margin(), res, dz=0.05)
+        body = []
         for b in self.boxes:
             if b.z > self.max_relevant_height:
                 continue
-            comps.append(("rect", int(np.floor(b.x0 / res)), int(np.ceil(b.x1 / res)),
-                          int(np.floor(b.y0 / res)), int(np.ceil(b.y1 / res)), max(b.z - self.margin, 0.0)))
-        return comps
+            body.append(("rect", int(np.floor(b.x0 / res)), int(np.ceil(b.x1 / res)),
+                         int(np.floor(b.y0 / res)), int(np.ceil(b.y1 / res)), max(b.z - self.margin, 0.0)))
+        return cone, body
 
 
 # --- filters ---------------------------------------------------------------------------------

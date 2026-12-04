@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="anyplanar-token" content="__TOKEN__">
+  <title>anyplanar</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M3 25 C 10 25, 12 13, 16 13 S 22 25, 29 25" />
+        <path d="M3 20 C 10 20, 12 8, 16 8 S 22 20, 29 20" />
+        <path d="M3 15 C 10 15, 12 3, 16 3 S 22 15, 29 15" />
+      </svg>
+      <span class="brand-name">anyplanar</span>
+      <span class="brand-tag">Smooth curved tops for the Bambu Lab P1S</span>
+    </div>
+    <div class="top-actions">
+      <button class="slicer-pill" id="slicer-pill" type="button" title="Which slicer anyplanar uses">
+        <span class="dot"></span><span class="label">Looking for Bambu Studio…</span>
+      </button>
+      <button class="icon-btn" id="btn-home" type="button" title="Start over with another model" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span>New model</span>
+      </button>
+      <button class="icon-btn" id="btn-settings" type="button" title="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        <span>Settings</span>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <!-- 1. start -->
+    <section class="screen start" id="screen-start">
+      <div class="start-inner">
+        <h1>Print curved tops without the stair-steps</h1>
+        <p class="lead">Drop a model. anyplanar bends the top layers to follow its curves, then gives you a
+          ready-to-print file for Bambu Studio.</p>
+
+        <label class="dropzone" id="dropzone">
+          <input type="file" id="file-input" accept=".3mf,.stl,.obj,.gcode,.gcode.3mf">
+          <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true">
+            <path d="M24 31V9m0 0-8 8m8-8 8 8"/><path d="M8 29v8a3 3 0 0 0 3 3h26a3 3 0 0 0 3-3v-8"/>
+          </svg>
+          <span class="drop-title">Drop a 3D model here</span>
+          <span class="drop-sub">3MF, STL or OBJ, exported from Fusion 360, Onshape, Tinkercad or downloaded</span>
+          <span class="btn btn-quiet">Choose a file</span>
+        </label>
+
+        <div class="samples">
+          <span class="samples-label">No model handy? Try one:</span>
+          <div class="sample-list" id="sample-list"></div>
+        </div>
+
+        <ol class="how">
+          <li><span class="num">1</span><span><b>Drop your model</b><small>See which parts of the top can print smooth.</small></span></li>
+          <li><span class="num">2</span><span><b>Make it smooth</b><small>Slicing runs in Bambu Studio, in the background.</small></span></li>
+          <li><span class="num">3</span><span><b>Print</b><small>Open the file in Bambu Studio and press Print, as usual.</small></span></li>
+        </ol>
+
+        <div class="recent" id="recent" hidden>
+          <h2>Recent</h2>
+          <div class="recent-list" id="recent-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. working on a model -->
+    <section class="screen work" id="screen-work" hidden>
+      <div class="viewer-wrap">
+        <div class="viewer" id="viewer"></div>
+        <div class="view-tabs" id="view-tabs" role="tablist" hidden>
+          <button type="button" role="tab" data-view="model" class="active">Model</button>
+          <button type="button" role="tab" data-view="paths">Print paths</button>
+        </div>
+        <div class="legend" id="legend">
+          <span><i class="sw smooth"></i>Prints smooth</span>
+          <span><i class="sw polish"></i>Out of reach, edges polished</span>
+          <span><i class="sw normal"></i>Printed normally</span>
+        </div>
+        <div class="layer-slider" id="layer-slider" hidden>
+          <label for="layer-range">Top layers</label>
+          <input type="range" id="layer-range" min="0" max="0" value="0">
+          <span id="layer-label"></span>
+        </div>
+        <button class="icon-btn view-reset" id="btn-reset-view" type="button" title="Reset the view">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+        </button>
+        <div class="viewer-busy" id="viewer-busy" hidden><div class="spinner"></div><span></span></div>
+        <p class="view-hint">Drag to turn · scroll to zoom · right-drag to move</p>
+      </div>
+      <aside class="panel" id="panel" aria-live="polite"></aside>
+    </section>
+  </main>
+
+  <div class="drop-veil" id="drop-veil" hidden><div>Drop to open</div></div>
+
+  <!-- settings -->
+  <dialog id="settings-dialog" class="dialog">
+    <form method="dialog" id="settings-form">
+      <h2>Settings</h2>
+      <div class="field">
+        <label for="set-slicer">Slicer</label>
+        <select id="set-slicer"></select>
+        <div class="row" id="set-slicer-other-row">
+          <input type="text" id="set-slicer-path" placeholder="Path to Bambu Studio (bambu-studio.exe or BambuStudio.app)">
+          <button type="button" class="btn btn-quiet desktop-only" id="btn-pick-slicer">Browse…</button>
+        </div>
+        <p class="help">anyplanar uses your own Bambu Studio to slice, with the standard P1S 0.4 mm nozzle and
+          Bambu PLA Basic settings.</p>
+      </div>
+      <div class="field">
+        <label for="set-output">Save finished files in</label>
+        <div class="row">
+          <input type="text" id="set-output" placeholder="">
+          <button type="button" class="btn btn-quiet desktop-only" id="btn-pick-output">Browse…</button>
+          <button type="button" class="btn btn-quiet" id="btn-open-output">Open</button>
+        </div>
+      </div>
+      <p class="error-text" id="settings-error" hidden></p>
+      <div class="about">
+        <b>anyplanar <span id="about-version">__VERSION__</span></b>
+        Made for the Bambu Lab P1S with the stock 0.4 mm hotend and PLA. Other printers and nozzles aren't
+        supported yet. Every finished file passes a collision check with the P1S print head before it's saved.
+      </div>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn btn-quiet">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btn-save-settings">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- manual mode -->
+  <dialog id="manual-dialog" class="dialog wide">
+    <form method="dialog">
+      <h2>Slice it yourself</h2>
+      <p class="help">Use this if anyplanar can't run Bambu Studio for you, or if you'd rather slice by hand.</p>
+      <ol class="manual-steps">
+        <li>
+          <b>Get the squashed model</b>
+          <p>Its top looks flattened. That's on purpose: anyplanar bends it back into curves after slicing.</p>
+          <div class="row">
+            <button type="button" class="btn btn-secondary" id="btn-manual-get">Get the model</button>
+            <span class="manual-status" id="manual-get-status"></span>
+          </div>
+        </li>
+        <li>
+          <b>Slice it in Bambu Studio</b>
+          <p>Open it, choose <i>Bambu Lab P1S 0.4 nozzle</i> and <i>Bambu PLA Basic</i>. Don't move, turn or scale
+            the part, and keep it alone on the plate. Press <i>Slice plate</i>, then
+            <i>File → Export → Export plate sliced file</i>.</p>
+        </li>
+        <li>
+          <b>Drop the sliced file here</b>
+          <label class="dropzone small" id="manual-drop">
+            <input type="file" id="manual-file" accept=".gcode,.3mf">
+            <span class="drop-title">Drop the .gcode.3mf file</span>
+            <span class="btn btn-quiet">Choose a file</span>
+          </label>
+        </li>
+      </ol>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn btn-quiet">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

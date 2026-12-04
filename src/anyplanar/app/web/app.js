@@ -1,0 +1,632 @@
+// anyplanar app: drop a model -> see what prints smooth -> "Make it smooth" -> open in Bambu Studio.
+import { Viewer } from './viewer.js';
+
+const TOKEN = document.querySelector('meta[name="anyplanar-token"]').content;
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const isSliced = (name) => /\.gcode(\.3mf)?$/i.test(name);
+const isModel = (name) => /\.(3mf|stl|obj)$/i.test(name) && !isSliced(name);
+
+const S = {
+  status: null,        // /api/status
+  job: null,           // job.json of the open model
+  busy: false,
+  paths: null,         // toolpath data of the finished file
+};
+let viewer = null;
+
+// ------------------------------------------------------------------------------------------
+// server
+// ------------------------------------------------------------------------------------------
+class ApiError extends Error {
+  constructor(msg, code) { super(msg); this.code = code; }
+}
+
+async function api(path, { method = 'GET', json, body, headers = {} } = {}) {
+  const h = { 'X-Anyplanar-Token': TOKEN, ...headers };
+  if (json !== undefined) { h['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
+  let res;
+  try {
+    res = await fetch(path, { method, headers: h, body });
+  } catch (e) {
+    throw new ApiError('anyplanar stopped running. Close this window and open anyplanar again.');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(data.error || `Error ${res.status}`, data.code);
+  return data;
+}
+
+async function runTask(start, onProgress) {
+  let t = await start;
+  while (t.state === 'running') {
+    onProgress && onProgress(t);
+    await sleep(350);
+    t = await api(`/api/tasks/${t.id}`);
+  }
+  onProgress && onProgress(t);
+  if (t.state === 'error') throw new ApiError(t.error, t.code);
+  return t.result;
+}
+
+function upload(path, file) {
+  return api(path, { method: 'POST', body: file, headers: { 'X-Filename': encodeURIComponent(file.name), 'Content-Type': 'application/octet-stream' } });
+}
+
+const fileUrl = (jobId, kind) => `/api/jobs/${jobId}/download/${kind}?t=${encodeURIComponent(TOKEN)}`;
+
+// ------------------------------------------------------------------------------------------
+// small UI helpers
+// ------------------------------------------------------------------------------------------
+let toastTimer = null;
+function toast(msg, ms = 4500) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), ms);
+}
+
+function showScreen(name) {
+  $('#screen-start').hidden = name !== 'start';
+  $('#screen-work').hidden = name !== 'work';
+  $('#btn-home').hidden = name !== 'work';
+  if (name === 'work' && !viewer) viewer = new Viewer($('#viewer'));
+}
+
+function viewerBusy(msg) {
+  const el = $('#viewer-busy');
+  el.hidden = !msg;
+  if (msg) $('span', el).textContent = msg;
+}
+
+const ICON = {
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5 10 17l9-10"/></svg>',
+  open: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  save: '<svg viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4"/><path d="M5 19h14"/></svg>',
+  wand: '<svg viewBox="0 0 24 24"><path d="m4 20 11-11"/><path d="m14 4 1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/><path d="m19 11 .7 1.3 1.3.7-1.3.7L19 15l-.7-1.3-1.3-.7 1.3-.7z"/></svg>',
+};
+const SAMPLE_ICON = {
+  wave: '<svg viewBox="0 0 24 24"><path d="M2 15c3 0 3-5 6-5s3 5 6 5 3-5 6-5"/><path d="M2 20h20"/></svg>',
+  dome: '<svg viewBox="0 0 24 24"><path d="M3 19c0-6 4-10 9-10s9 4 9 10"/><path d="M2 19h20"/></svg>',
+  rim: '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="9" ry="6"/><ellipse cx="12" cy="12" rx="5" ry="2.8"/></svg>',
+  ramp: '<svg viewBox="0 0 24 24"><path d="M3 19h18V8z"/></svg>',
+};
+
+// ------------------------------------------------------------------------------------------
+// start screen
+// ------------------------------------------------------------------------------------------
+async function refreshStatus() {
+  S.status = await api('/api/status');
+  const pill = $('#slicer-pill');
+  const sl = S.status.slicer;
+  pill.classList.toggle('ok', !!sl);
+  pill.classList.toggle('missing', !sl);
+  $('.label', pill).textContent = sl ? `${sl.label} ready` : 'Bambu Studio not found';
+  pill.title = sl ? `Slicing with ${sl.path}` : 'Click to choose where Bambu Studio is installed';
+  document.body.classList.toggle('desktop', !!S.status.desktop && !!window.pywebview);
+
+  $('#sample-list').innerHTML = S.status.samples.map((s) =>
+    `<button type="button" class="chip" data-sample="${esc(s.id)}" title="${esc(s.description)}">${SAMPLE_ICON[s.id] || ''}${esc(s.label)}</button>`).join('');
+
+  const recent = S.status.recent || [];
+  $('#recent').hidden = recent.length === 0;
+  $('#recent-list').innerHTML = recent.map((r) => {
+    const when = r.created ? new Date(r.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    const badge = r.status === 'done' ? '<span class="badge done">Ready to print</span>'
+      : r.status === 'failed' ? '<span class="badge failed">Didn’t finish</span>'
+        : r.smooth_percent != null ? `<span class="badge">${r.smooth_percent}% smooth</span>` : '';
+    return `<button type="button" class="recent-item" data-job="${esc(r.id)}"><span class="name">${esc(r.name)}</span>${badge}<span class="meta">${esc(when)}</span></button>`;
+  }).join('');
+}
+
+// ------------------------------------------------------------------------------------------
+// opening models and sliced files
+// ------------------------------------------------------------------------------------------
+async function openFile(file) {
+  if (!file || S.busy) return;
+  if (isSliced(file.name)) return importSliced(file);
+  if (!isModel(file.name)) {
+    toast('anyplanar opens 3MF, STL and OBJ models (and sliced .gcode.3mf files made from them).');
+    return;
+  }
+  await withJobLoading(file.name, () => upload('/api/jobs', file));
+}
+
+async function openSample(id) {
+  if (S.busy) return;
+  const label = (S.status.samples.find((s) => s.id === id) || {}).label || id;
+  await withJobLoading(label, () => api(`/api/samples/${id}`, { method: 'POST' }));
+}
+
+async function withJobLoading(name, create) {
+  S.busy = true;
+  S.paths = null;
+  showScreen('work');
+  viewer.clearPaths();
+  setViewTabs(false);
+  renderBusy({ title: `Opening ${name}`, steps: null, message: 'Reading the model…', overall: 0.03 });
+  viewerBusy('Reading the model…');
+  try {
+    S.job = await create();
+    S.busy = false;
+    await analyze({});
+  } catch (e) {
+    S.busy = false;
+    viewerBusy(null);
+    renderError(e, { back: true });
+  }
+}
+
+async function openRecent(id) {
+  if (S.busy) return;
+  try {
+    S.job = await api(`/api/jobs/${id}`);
+  } catch (e) { toast(e.message); return; }
+  showScreen('work');
+  viewer.clearPaths();
+  setViewTabs(false);
+  if (!S.job.analysis) return analyze({});
+  await loadPreview();
+  if (S.job.status === 'done') { renderDone(); loadPaths(); } else renderReview();
+}
+
+async function loadPreview() {
+  viewerBusy('Drawing the model…');
+  try {
+    const p = await api(`/api/jobs/${S.job.id}/preview`);
+    viewer.showModel(p);
+    $('#legend').hidden = false;
+  } finally { viewerBusy(null); }
+}
+
+async function analyze(changes) {
+  S.busy = true;
+  const first = !S.job.analysis;
+  renderBusy({ title: first ? 'Looking at your model' : 'Updating', steps: null, message: 'Checking what the print head can reach…', overall: 0.02 });
+  if (first) viewerBusy('Checking what the print head can reach…');
+  try {
+    const r = await runTask(api(`/api/jobs/${S.job.id}/analyze`, { method: 'POST', json: changes }),
+      (t) => updateBusy(t));
+    S.job = r.job;
+    S.busy = false;
+    await loadPreview();
+    renderReview();
+  } catch (e) {
+    S.busy = false;
+    viewerBusy(null);
+    renderError(e, { back: true });
+  }
+}
+
+// ------------------------------------------------------------------------------------------
+// panel: review
+// ------------------------------------------------------------------------------------------
+function ring(pct) {
+  const r = 30, c = 2 * Math.PI * r, v = Math.max(0, Math.min(100, pct)) / 100 * c;
+  return `<div class="ring"><svg viewBox="0 0 74 74"><circle class="track" cx="37" cy="37" r="${r}"/><circle class="val" cx="37" cy="37" r="${r}" stroke-dasharray="${v} ${c}"/></svg><b><span>${pct}%<small>smooth</small></span></b></div>`;
+}
+
+function renderReview() {
+  const j = S.job, a = j.analysis, o = j.options || S.status.defaults;
+  const size = (a.size_mm || j.size_mm || []).map((v) => Math.round(v)).join(' × ');
+  const flat = a.verdict === 'flat';
+  const notes = [...(a.notes || [])];
+  if (a.rotation_deg) notes.unshift(`Turned ${Math.round(a.rotation_deg)}° on the plate so the print head has more room. Bambu Studio will show it the same way.`);
+  const slicer = S.status.slicer;
+  const plates = S.status.plate_types.map((p) => `<option ${p === o.plate_type ? 'selected' : ''}>${esc(p)}</option>`).join('');
+
+  $('#panel').innerHTML = `
+    <div class="file-head"><div class="file-name" title="${esc(j.filename)}">${esc(j.name)}</div><div class="file-size">${esc(size)} mm</div></div>
+    <div class="verdict ${esc(a.verdict)}">
+      ${flat ? '' : ring(a.smooth_percent)}
+      <div><h3>${esc(a.headline)}</h3><p>${esc(a.detail)}</p></div>
+    </div>
+    ${notes.length ? `<ul class="notes">${notes.map((n) => `<li class="${j.unit_warning && n === j.unit_warning ? 'warn' : ''}">${esc(n)}</li>`).join('')}</ul>` : ''}
+    ${flat ? '' : `<div class="facts">
+      <div class="fact"><b>${a.layers_bent}</b><span>curved layers</span></div>
+      <div class="fact"><b>${a.top_relief_mm} mm</b><span>height of the curved top</span></div>
+    </div>`}
+    <div class="group">
+      <div class="group-title">Settings</div>
+      <div class="opt">
+        <div class="opt-text"><b>Room around the print head</b><small>${o.safety === 'careful' ? 'Careful keeps 1 mm extra. Best until you know your printer.' : 'Standard keeps 0.5 mm extra and reaches a bit more.'}</small></div>
+        <div class="seg" role="group" aria-label="Room around the print head">
+          <button type="button" data-safety="careful" class="${o.safety === 'careful' ? 'on' : ''}">Careful</button>
+          <button type="button" data-safety="standard" class="${o.safety === 'standard' ? 'on' : ''}">Standard</button>
+        </div>
+      </div>
+      <div class="opt">
+        <div class="opt-text"><b>Turn for the best result</b><small>Rotates the part on the plate if that lets more of the top print smooth.</small></div>
+        <label class="switch"><input type="checkbox" data-opt="auto_rotate" ${o.auto_rotate ? 'checked' : ''} aria-label="Turn for the best result"><i></i></label>
+      </div>
+      <div class="opt">
+        <div class="opt-text"><b>Polish steep edges</b><small>Fine Z tweaks that soften the steps on the orange areas.</small></div>
+        <label class="switch"><input type="checkbox" data-opt="polish_edges" ${o.polish_edges ? 'checked' : ''} aria-label="Polish steep edges"><i></i></label>
+      </div>
+      <div class="opt">
+        <div class="opt-text"><b>Plate</b></div>
+        <select data-opt="plate_type" aria-label="Plate">${plates}</select>
+      </div>
+      <details class="more">
+        <summary>More settings</summary>
+        <div class="group">
+          <div class="opt">
+            <div class="opt-text"><b>Infill</b><small>How solid the inside is.</small></div>
+            <div class="infill"><input type="range" min="0" max="100" step="5" value="${o.infill_percent}" data-opt="infill_percent" aria-label="Infill"><output>${o.infill_percent}%</output></div>
+          </div>
+          <div class="opt">
+            <div class="opt-text"><b>Supports</b><small>For overhangs underneath the part.</small></div>
+            <label class="switch"><input type="checkbox" data-opt="supports" ${o.supports ? 'checked' : ''} aria-label="Supports"><i></i></label>
+          </div>
+        </div>
+      </details>
+    </div>
+    <div class="cta">
+      ${!slicer && !flat ? `<div class="warn-box">Bambu Studio wasn't found on this computer. <button type="button" class="link" data-action="settings">Choose where it is</button> or <button type="button" class="link" data-action="manual">slice it yourself</button>.</div>` : ''}
+      <button type="button" class="btn btn-primary btn-big" data-action="make" ${flat || !slicer ? 'disabled' : ''}>${ICON.wand}Make it smooth</button>
+      ${flat ? '<div class="cta-note">Nothing to smooth here: print it normally in Bambu Studio.</div>'
+      : `<div class="cta-note">Slices with ${slicer ? esc(slicer.label) : 'Bambu Studio'} in the background, then saves a ready-to-print file.</div>
+         <div class="cta-alt">
+           <button type="button" class="link" data-action="project" ${!slicer || slicer.kind === 'prusa' ? 'hidden' : ''}>Change settings in Bambu Studio first</button>
+           <button type="button" class="link" data-action="manual">Slice it myself</button>
+         </div>`}
+    </div>`;
+}
+
+async function onOptionChange(key, value) {
+  if (key === 'safety' || key === 'auto_rotate') {
+    await analyze({ [key]: value });
+    return;
+  }
+  try {
+    S.job = await api(`/api/jobs/${S.job.id}/options`, { method: 'POST', json: { [key]: value } });
+  } catch (e) { toast(e.message); }
+}
+
+// ------------------------------------------------------------------------------------------
+// panel: busy (analyse / make / import)
+// ------------------------------------------------------------------------------------------
+const MAKE_STEPS = [
+  ['plan', 'Planning curved layers'],
+  ['slice', 'Slicing in Bambu Studio'],  // label replaced with the real slicer's name
+  ['finish', 'Bending the layers into curves'],
+  ['check', 'Safety check with the P1S print head'],
+  ['package', 'Saving the print file'],
+];
+const IMPORT_STEPS = MAKE_STEPS.slice(2);
+
+function renderBusy({ title, sub, steps, message, overall }) {
+  $('#panel').innerHTML = `
+    <div class="busy-title">${esc(title)}</div>
+    ${sub ? `<p class="busy-sub">${esc(sub)}</p>` : ''}
+    <div class="progress"><i id="busy-bar" style="width:${Math.round((overall || 0) * 100)}%"></i></div>
+    ${steps ? `<ol class="steps" id="busy-steps">${steps.map(([k, label]) => `<li data-step="${k}"><span class="mark"></span><span>${esc(label)}<small></small></span></li>`).join('')}</ol>`
+      : `<p class="busy-sub" id="busy-msg">${esc(message || '')}</p>`}`;
+}
+
+function updateBusy(t) {
+  const bar = $('#busy-bar');
+  if (bar) bar.style.width = `${Math.round(Math.max(0.03, t.overall) * 100)}%`;
+  const msg = $('#busy-msg');
+  if (msg && t.message && t.message !== 'Done') msg.textContent = t.message;
+  const steps = $('#busy-steps');
+  if (!steps || !t.step) return;
+  const items = [...steps.children];
+  const idx = items.findIndex((li) => li.dataset.step === t.step);
+  if (idx < 0) return;
+  items.forEach((li, i) => {
+    li.classList.toggle('done', i < idx || t.state === 'done');
+    li.classList.toggle('active', i === idx && t.state === 'running');
+    $('.mark', li).innerHTML = (i < idx || t.state === 'done') ? ICON.check : '';
+    $('small', li).textContent = i === idx && t.state === 'running' && t.message !== 'Done' ? t.message : '';
+  });
+}
+
+async function make() {
+  if (S.busy) return;
+  S.busy = true;
+  const label = S.status.slicer ? S.status.slicer.label.replace(/ \(.*\)$/, '') : 'Bambu Studio';
+  const steps = MAKE_STEPS.map(([k, v]) => [k, k === 'slice' ? `Slicing in ${label}` : v]);
+  renderBusy({ title: 'Making it smooth', sub: 'This usually takes under a minute.', steps, overall: 0.02 });
+  try {
+    const r = await runTask(api(`/api/jobs/${S.job.id}/make`, { method: 'POST' }), updateBusy);
+    S.job = r.job;
+    S.busy = false;
+    renderDone();
+    loadPaths();
+    refreshStatus().catch(() => {});
+  } catch (e) {
+    S.busy = false;
+    renderError(e, { retry: true });
+  }
+}
+
+async function importSliced(file, jobId = null) {
+  if (S.busy) return;
+  const target = jobId || (S.job && S.job.prepared && !$('#screen-work').hidden ? S.job.id : null);
+  S.busy = true;
+  closeDialogs();
+  showScreen('work');
+  setViewTabs(false);
+  renderBusy({ title: 'Finishing your sliced file', sub: file.name, steps: IMPORT_STEPS, overall: 0.02 });
+  try {
+    const r = await runTask(upload(target ? `/api/jobs/${target}/import` : '/api/import', file), updateBusy);
+    S.job = r.job;
+    S.busy = false;
+    await loadPreview();
+    renderDone();
+    loadPaths();
+  } catch (e) {
+    S.busy = false;
+    if (!S.job) showScreen('start');
+    renderError(e, { back: !!S.job });
+    if (!S.job) toast(e.message, 9000);
+  }
+}
+
+// ------------------------------------------------------------------------------------------
+// panel: done
+// ------------------------------------------------------------------------------------------
+function renderDone() {
+  const j = S.job, r = j.result || {}, chk = r.check || {};
+  const slicer = S.status.slicer;
+  const opener = slicer && slicer.kind !== 'prusa' ? slicer.label : 'Bambu Studio';
+  const pts = chk.checked_points ? `${(chk.checked_points / 1000).toFixed(0)}k points checked` : '';
+  const desktop = document.body.classList.contains('desktop');
+  $('#panel').innerHTML = `
+    <div class="success">
+      <div class="big-check">${ICON.check}</div>
+      <div><h3>Ready to print</h3><p>${esc(j.result_file || '')}</p></div>
+    </div>
+    <div class="facts">
+      <div class="fact"><b>${esc(r.print_time || '–')}</b><span>print time</span></div>
+      <div class="fact"><b>${(j.analysis && j.analysis.layers_bent) || '–'}</b><span>curved layers</span></div>
+      <div class="fact"><b>Passed</b><span>head collision check${pts ? ` · ${esc(pts)}` : ''}</span></div>
+      <div class="fact"><b>${(j.analysis && j.analysis.smooth_percent) ?? '–'}%</b><span>of the curved top smooth</span></div>
+    </div>
+    <button type="button" class="btn btn-primary btn-big" data-action="open">${ICON.open}Open in ${esc(opener)}</button>
+    <div class="tip"><b>In Bambu Studio, go straight to “Print plate”.</b>Don't press Slice again: that would make normal flat layers and undo the curves.</div>
+    <div class="btn-row">
+      <button type="button" class="btn" data-action="reveal">${ICON.folder}Show in folder</button>
+      ${desktop ? `<button type="button" class="btn" data-action="save-copy">${ICON.save}Save a copy…</button>`
+      : `<a class="btn" href="${fileUrl(j.id, 'result')}" download>${ICON.save}Download</a>`}
+    </div>
+    <div class="cta">
+      <div class="cta-alt">
+        <button type="button" class="link" data-action="back-review">Change settings and make it again</button>
+        <button type="button" class="link" data-action="home">Smooth another model</button>
+      </div>
+    </div>`;
+}
+
+async function loadPaths() {
+  try {
+    viewerBusy('Drawing the print paths…');
+    S.paths = await api(`/api/jobs/${S.job.id}/toolpaths`);
+    const n = viewer.showPaths(S.paths);
+    if (n) {
+      setViewTabs(true, 'paths');
+      const range = $('#layer-range');
+      range.max = String(n - 1);
+      range.value = String(n - 1);
+      setLayer(n - 1);
+    }
+  } catch (e) {
+    console.warn(e);
+  } finally { viewerBusy(null); }
+}
+
+function setLayer(n) {
+  viewer.setLayerLimit(n);
+  $('#layer-label').textContent = `${n + 1} of ${S.paths.layer_count}`;
+}
+
+function setViewTabs(show, active = 'model') {
+  $('#view-tabs').hidden = !show;
+  $('#layer-slider').hidden = !show || active !== 'paths';
+  $('.view-hint').hidden = show && active === 'paths';
+  $('#legend').hidden = show && active === 'paths';
+  for (const b of $('#view-tabs').children) b.classList.toggle('active', b.dataset.view === active);
+  if (viewer) viewer.setMode(show ? active : 'model');
+}
+
+// ------------------------------------------------------------------------------------------
+// panel: error
+// ------------------------------------------------------------------------------------------
+function renderError(e, { retry = false, back = false } = {}) {
+  const code = e.code;
+  const title = code === 'no_slicer' ? 'Bambu Studio is needed' : code === 'slice_failed' ? 'Bambu Studio couldn’t slice it' : 'That didn’t work';
+  $('#panel').innerHTML = `
+    <div class="oops"><h3>${esc(title)}</h3><p>${esc(e.message)}</p></div>
+    <div class="cta">
+      ${code === 'no_slicer' ? '<button type="button" class="btn btn-primary btn-big" data-action="settings">Choose Bambu Studio</button>' : ''}
+      ${retry && code !== 'no_slicer' ? '<button type="button" class="btn btn-primary btn-big" data-action="make">Try again</button>' : ''}
+      <div class="cta-alt">
+        ${S.job && S.job.analysis ? '<button type="button" class="link" data-action="back-review">Back to the model</button>' : ''}
+        ${S.job && S.job.analysis ? '<button type="button" class="link" data-action="manual">Slice it myself</button>' : ''}
+        ${back || !S.job ? '<button type="button" class="link" data-action="home">Open another model</button>' : ''}
+      </div>
+    </div>`;
+}
+
+// ------------------------------------------------------------------------------------------
+// dialogs
+// ------------------------------------------------------------------------------------------
+function closeDialogs() {
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+}
+
+async function openSettings() {
+  const s = await api('/api/settings');
+  const sel = $('#set-slicer');
+  sel.innerHTML = s.slicers.map((a) => `<option value="${esc(a.path)}">${esc(a.label)} — ${esc(a.path)}</option>`).join('')
+    + '<option value="__other__">Another location…</option>';
+  const known = s.slicers.some((a) => a.path === s.slicer_path);
+  sel.value = s.slicer_path && !known ? '__other__' : (s.slicers[0] ? (known ? s.slicer_path : s.slicers[0].path) : '__other__');
+  $('#set-slicer-path').value = known ? '' : s.slicer_path;
+  $('#set-slicer-other-row').hidden = sel.value !== '__other__';
+  $('#set-output').value = s.output_dir;
+  $('#set-output').placeholder = s.effective_output_dir;
+  $('#settings-error').hidden = true;
+  $('#settings-dialog').showModal();
+}
+
+async function saveSettings() {
+  const sel = $('#set-slicer').value;
+  const slicer_path = sel === '__other__' ? $('#set-slicer-path').value : sel;
+  try {
+    await api('/api/settings', { method: 'POST', json: { slicer_path, output_dir: $('#set-output').value } });
+    $('#settings-dialog').close();
+    await refreshStatus();
+    if (S.job && S.job.analysis && !S.busy && !$('#screen-work').hidden && S.job.status !== 'done') renderReview();
+    toast('Settings saved.');
+  } catch (e) {
+    const el = $('#settings-error');
+    el.textContent = e.message;
+    el.hidden = false;
+  }
+}
+
+function openManual() {
+  $('#manual-get-status').textContent = S.job && S.job.prepared ? 'Ready.' : '';
+  $('#manual-dialog').showModal();
+}
+
+async function manualGet() {
+  const status = $('#manual-get-status');
+  try {
+    status.textContent = 'Preparing…';
+    const r = await runTask(api(`/api/jobs/${S.job.id}/prepare`, { method: 'POST' }));
+    S.job = r.job;
+    if (document.body.classList.contains('desktop')) {
+      const where = await window.pywebview.api.save_file(S.job.id, 'warped');
+      status.textContent = where ? `Saved to ${where}` : '';
+    } else {
+      const a = document.createElement('a');
+      a.href = fileUrl(S.job.id, 'warped');
+      a.download = `${S.job.name}_for_slicing.3mf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      status.textContent = 'Downloaded. Now open it in Bambu Studio.';
+    }
+  } catch (e) {
+    status.textContent = e.message;
+  }
+}
+
+// ------------------------------------------------------------------------------------------
+// actions on the finished file
+// ------------------------------------------------------------------------------------------
+async function action(name) {
+  const j = S.job;
+  try {
+    switch (name) {
+      case 'make': return make();
+      case 'manual': return openManual();
+      case 'settings': return openSettings();
+      case 'home': S.job = null; S.paths = null; showScreen('start'); refreshStatus().catch(() => {}); return;
+      case 'back-review':
+        if (S.paths) setViewTabs(false);
+        viewer.clearPaths();
+        S.paths = null;
+        return renderReview();
+      case 'open': {
+        const r = await api(`/api/jobs/${j.id}/open`, { method: 'POST', json: { what: 'result' } });
+        return toast(`Opening in ${r.with}. Check the preview, then press “Print plate”.`, 7000);
+      }
+      case 'project': {
+        toast('Making an editable Bambu Studio project…');
+        const r = await api(`/api/jobs/${j.id}/open`, { method: 'POST', json: { what: 'project' } });
+        return toast(`Opened in ${r.with}. Change any settings, then press Slice: anyplanar bends the layers automatically. Don't move, turn or scale the part.`, 12000);
+      }
+      case 'reveal': return api(`/api/jobs/${j.id}/reveal`, { method: 'POST' });
+      case 'save-copy': {
+        const where = await window.pywebview.api.save_file(j.id, 'result');
+        if (where) toast(`Saved to ${where}`);
+        return;
+      }
+    }
+  } catch (e) { toast(e.message, 8000); }
+}
+
+// ------------------------------------------------------------------------------------------
+// wiring
+// ------------------------------------------------------------------------------------------
+function wire() {
+  $('#file-input').addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
+  $('#manual-file').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importSliced(f, S.job && S.job.id); });
+  $('#sample-list').addEventListener('click', (e) => { const b = e.target.closest('[data-sample]'); if (b) openSample(b.dataset.sample); });
+  $('#recent-list').addEventListener('click', (e) => { const b = e.target.closest('[data-job]'); if (b) openRecent(b.dataset.job); });
+  $('#btn-settings').addEventListener('click', openSettings);
+  $('#slicer-pill').addEventListener('click', openSettings);
+  $('#btn-home').addEventListener('click', () => { if (!S.busy) action('home'); });
+  $('#btn-save-settings').addEventListener('click', saveSettings);
+  $('#set-slicer').addEventListener('change', (e) => { $('#set-slicer-other-row').hidden = e.target.value !== '__other__'; });
+  $('#btn-open-output').addEventListener('click', () => api('/api/open-output', { method: 'POST' }).catch(() => {}));
+  $('#btn-pick-slicer').addEventListener('click', async () => {
+    const p = await window.pywebview.api.pick_slicer();
+    if (p) { $('#set-slicer').value = '__other__'; $('#set-slicer-other-row').hidden = false; $('#set-slicer-path').value = p; }
+  });
+  $('#btn-pick-output').addEventListener('click', async () => {
+    const p = await window.pywebview.api.pick_folder();
+    if (p) $('#set-output').value = p;
+  });
+  $('#btn-manual-get').addEventListener('click', manualGet);
+  $('#btn-reset-view').addEventListener('click', () => viewer && viewer.frame());
+  $('#view-tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-view]');
+    if (b) setViewTabs(true, b.dataset.view);
+  });
+  $('#layer-range').addEventListener('input', (e) => setLayer(Number(e.target.value)));
+
+  const panel = $('#panel');
+  panel.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-action]');
+    if (a && !a.disabled) { e.preventDefault(); action(a.dataset.action); return; }
+    const s = e.target.closest('[data-safety]');
+    if (s && !s.classList.contains('on')) onOptionChange('safety', s.dataset.safety);
+  });
+  panel.addEventListener('change', (e) => {
+    const k = e.target.dataset.opt;
+    if (!k) return;
+    const v = e.target.type === 'checkbox' ? e.target.checked : e.target.type === 'range' ? Number(e.target.value) : e.target.value;
+    onOptionChange(k, v);
+  });
+  panel.addEventListener('input', (e) => {
+    if (e.target.dataset.opt === 'infill_percent') e.target.nextElementSibling.textContent = `${e.target.value}%`;
+  });
+
+  // drag & drop anywhere in the window
+  let depth = 0;
+  const veil = $('#drop-veil');
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; depth++; veil.hidden = false; $('#dropzone').classList.add('over'); });
+  window.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) { veil.hidden = true; $('#dropzone').classList.remove('over'); } });
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    veil.hidden = true;
+    $('#dropzone').classList.remove('over');
+    const f = e.dataTransfer.files[0];
+    if (!f) return;
+    if ($('#manual-dialog').open && isSliced(f.name)) return importSliced(f, S.job && S.job.id);
+    closeDialogs();
+    openFile(f);
+  });
+
+  // keep the app alive while this window is open (the server stops when it closes)
+  setInterval(() => api('/api/heartbeat', { method: 'POST' }).catch(() => {}), 5000);
+}
+
+wire();
+window.addEventListener('pywebviewready', () => refreshStatus().catch(() => {}));
+refreshStatus().then(() => {
+  // a model passed on the command line / dropped on the app icon arrives as #job=<id>
+  const m = location.hash.match(/job=([\w-]+)/);
+  if (m) { history.replaceState(null, '', location.pathname); openRecent(m[1]); }
+}).catch((e) => toast(e.message, 10000));

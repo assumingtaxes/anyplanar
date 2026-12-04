@@ -71,41 +71,72 @@ class HeightField:
 def rasterize_upper_envelope(mesh: Mesh, res: float = 0.1, grid: Grid | None = None,
                              upward_only: bool = False) -> HeightField:
     """Z-buffer the mesh from above. ``upward_only`` ignores down-facing triangles (their max
-    is always matched by an up-facing one on a closed mesh, so it is just a speed-up)."""
+    is always matched by an up-facing one on a closed mesh, so it is just a speed-up).
+
+    Vectorised: triangles are bucketed by the size of their cell bounding box and each bucket is
+    rasterised for all of its triangles at once; only very large triangles are looped."""
     tri = mesh.triangles()
     if upward_only:
         n = mesh.face_normals()
         tri = tri[n[:, 2] > 1e-9]
     if grid is None:
         grid = Grid.around(mesh.bounds[:, :2], res)
-    zbuf = np.full(grid.shape, -np.inf)
-    # Process triangles one at a time but vectorised over the cells of their bbox.
+    res = grid.res
+    zbuf = np.full(grid.ny * grid.nx, -np.inf)
+    if len(tri) == 0:
+        return HeightField(grid, np.full(grid.shape, np.nan))
     xs0, ys0 = grid.x0 + 0.5 * res, grid.y0 + 0.5 * res
-    for t in tri:
-        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = t
-        det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
-        if abs(det) < 1e-14:
-            continue  # vertical / degenerate triangle: its edges are covered by neighbours
-        j0 = max(int(np.floor((min(ax, bx, cx) - xs0) / res)), 0)
-        j1 = min(int(np.ceil((max(ax, bx, cx) - xs0) / res)), grid.nx - 1)
-        i0 = max(int(np.floor((min(ay, by, cy) - ys0) / res)), 0)
-        i1 = min(int(np.ceil((max(ay, by, cy) - ys0) / res)), grid.ny - 1)
-        if j1 < j0 or i1 < i0:
+    ax, ay, az = tri[:, 0, 0], tri[:, 0, 1], tri[:, 0, 2]
+    bx, by, bz = tri[:, 1, 0], tri[:, 1, 1], tri[:, 1, 2]
+    cx, cy, cz = tri[:, 2, 0], tri[:, 2, 1], tri[:, 2, 2]
+    det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+    ok = np.abs(det) > 1e-14  # vertical / degenerate triangles are covered by their neighbours
+    j0 = np.clip(np.floor((np.minimum(np.minimum(ax, bx), cx) - xs0) / res), 0, None).astype(np.int64)
+    j1 = np.clip(np.ceil((np.maximum(np.maximum(ax, bx), cx) - xs0) / res), None, grid.nx - 1).astype(np.int64)
+    i0 = np.clip(np.floor((np.minimum(np.minimum(ay, by), cy) - ys0) / res), 0, None).astype(np.int64)
+    i1 = np.clip(np.ceil((np.maximum(np.maximum(ay, by), cy) - ys0) / res), None, grid.ny - 1).astype(np.int64)
+    ok &= (j1 >= j0) & (i1 >= i0)
+    span = np.maximum(j1 - j0, i1 - i0) + 1
+    k_edges = [1, 2, 4, 8, 16, 32, 64]
+    lo = 0
+    for k in k_edges:
+        sel = np.nonzero(ok & (span > lo) & (span <= k))[0]
+        lo = k
+        if len(sel) == 0:
             continue
-        px = xs0 + np.arange(j0, j1 + 1) * res
-        py = ys0 + np.arange(i0, i1 + 1) * res
+        oj, oi = np.meshgrid(np.arange(k), np.arange(k))
+        oj, oi = oj.ravel(), oi.ravel()
+        chunk = max(1, 4_000_000 // (k * k))
+        for c0 in range(0, len(sel), chunk):
+            s = sel[c0:c0 + chunk]
+            J = j0[s, None] + oj[None, :]
+            I = i0[s, None] + oi[None, :]
+            inb = (J <= j1[s, None]) & (I <= i1[s, None])
+            PX = xs0 + J * res
+            PY = ys0 + I * res
+            d = det[s, None]
+            l1 = ((by[s, None] - cy[s, None]) * (PX - cx[s, None]) + (cx[s, None] - bx[s, None]) * (PY - cy[s, None])) / d
+            l2 = ((cy[s, None] - ay[s, None]) * (PX - cx[s, None]) + (ax[s, None] - cx[s, None]) * (PY - cy[s, None])) / d
+            l3 = 1.0 - l1 - l2
+            eps = -1e-9
+            inside = inb & (l1 >= eps) & (l2 >= eps) & (l3 >= eps)
+            if not inside.any():
+                continue
+            zz = l1 * az[s, None] + l2 * bz[s, None] + l3 * cz[s, None]
+            np.maximum.at(zbuf, (I * grid.nx + J)[inside], zz[inside])
+    zb = zbuf.reshape(grid.shape)
+    for t in np.nonzero(ok & (span > k_edges[-1]))[0]:  # huge triangles (big flat CAD faces)
+        px = xs0 + np.arange(j0[t], j1[t] + 1) * res
+        py = ys0 + np.arange(i0[t], i1[t] + 1) * res
         PX, PY = np.meshgrid(px, py)
-        l1 = ((by - cy) * (PX - cx) + (cx - bx) * (PY - cy)) / det
-        l2 = ((cy - ay) * (PX - cx) + (ax - cx) * (PY - cy)) / det
+        l1 = ((by[t] - cy[t]) * (PX - cx[t]) + (cx[t] - bx[t]) * (PY - cy[t])) / det[t]
+        l2 = ((cy[t] - ay[t]) * (PX - cx[t]) + (ax[t] - cx[t]) * (PY - cy[t])) / det[t]
         l3 = 1.0 - l1 - l2
-        eps = -1e-9
-        inside = (l1 >= eps) & (l2 >= eps) & (l3 >= eps)
-        if not inside.any():
-            continue
-        zz = np.where(inside, l1 * az + l2 * bz + l3 * cz, -np.inf)
-        sub = zbuf[i0:i1 + 1, j0:j1 + 1]
+        inside = (l1 >= -1e-9) & (l2 >= -1e-9) & (l3 >= -1e-9)
+        zz = np.where(inside, l1 * az[t] + l2 * bz[t] + l3 * cz[t], -np.inf)
+        sub = zb[i0[t]:i1[t] + 1, j0[t]:j1[t] + 1]
         np.maximum(sub, zz, out=sub)
-    z = np.where(np.isfinite(zbuf), zbuf, np.nan)
+    z = np.where(np.isfinite(zb), zb, np.nan)
     return HeightField(grid, z)
 
 

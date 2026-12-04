@@ -1,0 +1,93 @@
+# Builds the double-click desktop app for Windows, macOS (Apple silicon + Intel) and Linux,
+# runs a smoke test on each build, and uploads them as downloadable artifacts.
+# Pushing a tag like v0.1.0 also publishes them as a GitHub release.
+name: Build app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "claude/**"]
+    tags: ["v*"]
+    paths: ["src/**", "data/**", "packaging/**", "pyproject.toml", ".github/workflows/build-app.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows }
+          - { os: macos-14, name: macos-apple-silicon }
+          - { os: macos-13, name: macos-intel }
+          - { os: ubuntu-22.04, name: linux }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          if [ "${{ matrix.name }}" = "linux" ]; then pip install . ; else pip install ".[app]" ; fi
+          pip install pyinstaller pillow
+      - name: Build
+        run: pyinstaller --noconfirm packaging/anyplanar.spec
+      - name: Smoke test
+        shell: bash
+        run: |
+          case "${{ matrix.name }}" in
+            windows) EXE=dist/anyplanar/anyplanar.exe ;;
+            macos*)  EXE=dist/anyplanar.app/Contents/MacOS/anyplanar ;;
+            *)       EXE=dist/anyplanar/anyplanar ;;
+          esac
+          python packaging/smoke_test.py "$EXE"
+      - name: Package (Windows)
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/anyplanar -DestinationPath dist/anyplanar-windows-portable.zip
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc packaging/windows/anyplanar.iss
+      - name: Package (macOS)
+        if: startsWith(matrix.name, 'macos')
+        run: ditto -c -k --keepParent dist/anyplanar.app "dist/anyplanar-${{ matrix.name }}.zip"
+      - name: Package (Linux)
+        if: matrix.name == 'linux'
+        run: tar -C dist -czf dist/anyplanar-linux.tar.gz anyplanar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anyplanar-${{ matrix.name }}
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts, merge-multiple: true }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" artifacts/* --repo "${{ github.repository }}" --title "anyplanar ${{ github.ref_name }}" --generate-notes

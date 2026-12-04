@@ -29,7 +29,8 @@ from ..geometry.heightfield import HeightField
 from ..io.gcode import Line, Move
 
 DEFAULT_FEATURES = {"Top surface", "Outer wall", "Ironing"}
-WALL_FEATURES = {"Outer wall", "Inner wall"}
+# walls are never raised (Bambu/Orca and PrusaSlicer feature names)
+WALL_FEATURES = {"Outer wall", "Inner wall", "Overhang wall", "External perimeter", "Perimeter", "Overhang perimeter"}
 
 
 def zaa_move(m: Move, surface: HeightField, layer_h: float, step: float = 0.2, max_frac: float = 0.5,
@@ -58,18 +59,43 @@ def zaa_move(m: Move, surface: HeightField, layer_h: float, step: float = 0.2, m
 
 
 def apply_zaa(lines: list[Line], surface: HeightField, layer_h: float, features=DEFAULT_FEATURES,
-              **kw) -> list[Line]:
+              step: float = 0.2, max_frac: float = 0.5, min_dz: float = 0.02) -> list[Line]:
+    """:func:`zaa_move` on every matching extrusion, with the surface sampled once for the whole
+    program."""
+    from .warp import subdivide
+
+    sel = [i for i, ln in enumerate(lines)
+           if ln.move is not None and ln.move.e > 0 and ln.move.feature in features]
+    if not sel:
+        return list(lines)
+    moves = [lines[i].move for i in sel]
+    n, P, first = subdivide(moves, step)
+    owner = np.repeat(np.arange(len(moves)), n + 1)
+    h = np.array([m.layer_height if np.isfinite(m.layer_height) else layer_h for m in moves], float)[owner]
+    raise_ok = np.array([m.feature not in WALL_FEATURES for m in moves], bool)[owner]
+    s = np.asarray(surface.sample(P[:, 0], P[:, 1], order=1, fill=np.nan), float)
+    d = s - P[:, 2]
+    use = np.isfinite(d) & (d > -h) & (d < h)
+    dz = np.clip(np.where(use, d, 0.0), -h * max_frac, h * max_frac)
+    dz = np.where(raise_ok, dz, np.minimum(dz, 0.0))
+    dz = np.where(np.abs(dz) < min_dz, 0.0, dz)
+    changed = np.zeros(len(moves), bool)
+    np.logical_or.at(changed, owner, dz != 0)
+    X, Y, Z, DZ, H = P[:, 0].tolist(), P[:, 1].tolist(), (P[:, 2] + dz).tolist(), dz.tolist(), h.tolist()
     out: list[Line] = []
-    for ln in lines:
-        m = ln.move
-        if m is None or m.e <= 0 or m.feature not in features:
+    j = 0
+    for i, ln in enumerate(lines):
+        if j >= len(sel) or i != sel[j]:
             out.append(ln)
             continue
-        h = m.layer_height if np.isfinite(m.layer_height) else layer_h
-        subs = zaa_move(m, surface, h, allow_raise=m.feature not in WALL_FEATURES, **kw)
-        if len(subs) == 1 and subs[0] is m:
+        m, f, nj = moves[j], int(first[j]), int(n[j])
+        if not changed[j]:
             out.append(ln)
-            continue
-        for i, s in enumerate(subs):
-            out.append(Line(ln.raw if i == 0 else "", s, modified=True))
+        else:
+            for k in range(nj):
+                a, b = f + k, f + k + 1
+                scale = (H[a] + 0.5 * (DZ[a] + DZ[b])) / H[a]
+                sm = replace(m, x0=X[a], y0=Y[a], z0=Z[a], x1=X[b], y1=Y[b], z1=Z[b], e=m.e / nj * scale)
+                out.append(Line(ln.raw if k == 0 else "", sm, modified=True))
+        j += 1
     return out

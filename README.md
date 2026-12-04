@@ -5,8 +5,23 @@ Export a part from Fusion 360, and anyplanar bends the top layers so they follow
 stair-stepping) where the P1S toolhead can physically reach, then hands the job back as a normal
 `.gcode.3mf` you send from Bambu Studio.
 
-> **Status: v0, simulation only. Nothing has been printed with it yet.** The research, data, and the core
-> geometry are done and tested. The first real slice and print is milestone M1 ([roadmap](docs/08-roadmap.md)).
+> **Status: app ready to try, nothing printed yet.** The full loop (analyse → squash → slice → bend back →
+> polish → collision check) runs end to end in the app, tested with PrusaSlicer standing in for Bambu Studio.
+> The Bambu Studio hand-off and a real print are the next milestone ([docs/09-app.md](docs/09-app.md#what-has-and-hasnt-been-verified)).
+
+## Use the app (no command line)
+
+![anyplanar after analysing a dome](docs/img/app_review.jpg)
+
+1. **Drop a model** (3MF / STL / OBJ). Green areas will print smooth; orange ones are out of the print
+   head's reach and get edge polishing.
+2. Press **Make it smooth**. anyplanar has your own Bambu Studio slice it in the background with the stock
+   P1S 0.4 / PLA Basic settings, bends the layers into curves, and checks every move against the P1S head.
+3. Press **Open in Bambu Studio**, then **Print plate**, as usual.
+
+Download the app for Windows, macOS or Linux from the **Build app** workflow under Actions (or a release),
+or run it from source with `pip install -e ".[app]"` then `anyplanar-app`. Guide, troubleshooting and
+how it's built: **[docs/09-app.md](docs/09-app.md)**.
 
 ![planar vs warped layers on a dome](docs/img/cross_section_dome.png)
 
@@ -21,6 +36,7 @@ stair-stepping) where the P1S toolhead can physically reach, then hands the job 
 | how the system is built / the algorithms | [docs/04-architecture.md](docs/04-architecture.md), [docs/05-algorithms.md](docs/05-algorithms.md) |
 | what's new compared with existing tools | [docs/06-innovation.md](docs/06-innovation.md) |
 | how to test safely on a real printer | [docs/07-validation-plan.md](docs/07-validation-plan.md) |
+| the desktop app (use, troubleshoot, how it's built) | [docs/09-app.md](docs/09-app.md) |
 | what to build next | [docs/08-roadmap.md](docs/08-roadmap.md), [docs/decisions/](docs/decisions/) |
 | the data (printer, toolhead, filament, profiles, test parts) | [data/README.md](data/README.md) |
 
@@ -49,7 +65,8 @@ flow to 21 mm³/s) → swap the G-code into the sliced `.gcode.3mf` (uppercase M
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev,viz]"
-pytest -q                                    # 22 tests, ~25 s
+pytest -q                                    # 38 tests, ~45 s
+anyplanar-app                                # the desktop app (browser tab without pywebview)
 ```
 
 ```bash
@@ -96,7 +113,12 @@ Toy raster slicer + bead-top deposition model on a 0.25 mm grid, P1S head estima
 
 ```
 src/anyplanar/
-  io/          threemf.py (3MF read/write) · gcode.py (parse/emit) · bambu.py (.gcode.3mf repack)
+  engine.py    jobs: create → analyze → prepare → finish (shared by app, CLI and Bambu hook)
+  safety.py    replays the finished G-code against the physical P1S head
+  postprocess.py  Bambu Studio post-processing hook
+  app/         launcher.py (window / browser) · server.py (local API) · web/ (page, three.js viewer)
+  integrations/bambu_studio.py   find Bambu Studio, CLI slice, open files, editable project
+  io/          threemf.py (3MF read/write) · meshio.py (STL/OBJ) · gcode.py (parse/emit) · bambu.py (.gcode.3mf repack)
   geometry/    heightfield.py (top-surface raster) · clearance.py (toolhead model, envelope, rotation)
   layers/      field.py (real z ↔ slicer z, Jacobian)
   toolpath/    warp.py (refine/warp/unwarp) · zaa.py (Z anti-aliasing) · toy_slicer.py (sim only)
@@ -106,14 +128,20 @@ src/anyplanar/
 data/          printers · toolheads · filaments · process · gcode templates · vendor profiles · models · references
 docs/          00–08 + decisions/ (ADRs) + img/
 scripts/       fetch_vendor_profiles.py · extract_gcode_templates.py · make_test_models.py · demo_report.py
-tests/         22 tests
+tests/         38 tests
+packaging/     PyInstaller spec, Windows installer, smoke test (.github/workflows/build-app.yml builds it)
 ```
 
 ## Next steps
 
-1. Get an OrcaSlicer / Bambu Studio CLI into the dev environment and run plan → slice → unwarp end-to-end (M1).
-2. Measure the real P1S toolhead (tip flat, sock, duct heights) and print the ramp coupon rotated 90°.
-3. Chain ZAA on the residual after unwarp; add automatic rotation to `plan` (M2).
+Done since v0: the end-to-end loop with a real slicer, automatic rotation, ZAA chained on the residual,
+the final collision check, and the desktop app.
+
+1. Run the app against a real Bambu Studio install (CLI slice, `--curr_bed_type`, the editable project and
+   its post-processing hook) and fix whatever differs from the source code it was written from.
+2. Measure the real P1S toolhead (tip flat, sock, duct heights) and print the ramp coupon rotated 90°
+   ([docs/07-validation-plan.md](docs/07-validation-plan.md)).
+3. Multi-patch / QP layer field to reach more of steep parts like the rim (M2).
 
 ## Licence
 

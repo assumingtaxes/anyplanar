@@ -58,7 +58,12 @@ class ColumnRampField:
 
     # --- sampling helpers -------------------------------------------------------------
     def T_at(self, x, y) -> np.ndarray:
-        hf = HeightField(self.target.grid, self._T)
+        """Envelope height, extended outward from the grid edge (nearest value) so every XY on
+        the plate has a well-defined, monotone mapping."""
+        g = self.target.grid
+        x = np.clip(np.asarray(x, float), g.x0 + 0.5 * g.res, g.x0 + (g.nx - 0.5) * g.res)
+        y = np.clip(np.asarray(y, float), g.y0 + 0.5 * g.res, g.y0 + (g.ny - 0.5) * g.res)
+        hf = HeightField(g, self._T)
         return np.asarray(hf.sample(x, y, order=1, fill=np.nan))
 
     def _scale(self, T):

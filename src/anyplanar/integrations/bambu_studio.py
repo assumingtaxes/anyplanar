@@ -1,0 +1,330 @@
+"""Working with the slicer the user already has: Bambu Studio (or OrcaSlicer).
+
+Bambu Studio has no plugin API, so anyplanar connects to it in the three ways it does offer:
+
+1. **Background slicing (main path).** Bambu Studio's executable doubles as a command-line
+   slicer (``--slice``, ``--load-settings``, ``--export-3mf``; BambuStudio.cpp). anyplanar
+   slices the squashed model with the stock P1S 0.4 / PLA Basic profiles, finishes the G-code,
+   and hands back a ready-to-print ``.gcode.3mf``.
+2. **Open in Bambu Studio.** The finished ``.gcode.3mf`` opens in Bambu Studio's preview,
+   where the user presses Print / Send exactly as usual (cloud, LAN or SD card).
+3. **Post-processing hook (editable project, beta).** Bambu Studio runs the commands listed in
+   the process setting ``post_process`` after every slice and shows the processed G-code in its
+   preview (BackgroundSlicingProcess::finalize_gcode). anyplanar writes a Bambu project 3MF
+   whose settings already contain that hook, so the user can change infill, supports, colours
+   etc. in Bambu Studio and the smoothing is applied whenever they press Slice.
+
+None of this has been run against a real Bambu Studio install yet (see docs/09-app.md).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .. import paths
+
+FLATPAK_IDS = {"bambu": "com.bambulab.BambuStudio", "orca": "io.github.softfever.OrcaSlicer"}
+LABELS = {"bambu": "Bambu Studio", "orca": "OrcaSlicer", "prusa": "PrusaSlicer (testing only)"}
+
+
+@dataclass
+class SlicerApp:
+    kind: str  # bambu | orca | prusa
+    cmd: list[str]  # command prefix (executable, or flatpak run …)
+    path: str  # what to show the user
+    bundle: str | None = None  # macOS .app bundle, for `open -a`
+
+    @property
+    def label(self) -> str:
+        return LABELS.get(self.kind, self.kind)
+
+    def as_dict(self) -> dict:
+        return {"kind": self.kind, "label": self.label, "path": self.path}
+
+
+def _kind_from_path(p: str) -> str:
+    low = Path(p).name.lower()
+    if "orca" in low:
+        return "orca"
+    if "prusa" in low:
+        return "prusa"
+    return "bambu"
+
+
+def _app_from_path(p: str) -> SlicerApp | None:
+    path = Path(p)
+    if path.suffix == ".app" and path.is_dir():  # macOS bundle chosen in a file dialog
+        exe = next((x for x in (path / "Contents" / "MacOS").glob("*") if x.is_file()), None)
+        if exe is None:
+            return None
+        return SlicerApp(_kind_from_path(str(path)), [str(exe)], str(path), bundle=str(path))
+    if path.is_file():
+        bundle = next((str(q) for q in path.parents if q.suffix == ".app"), None)
+        return SlicerApp(_kind_from_path(str(path)), [str(path)], str(path), bundle=bundle)
+    return None
+
+
+def find_slicers(configured: str | None = None, include_prusa: bool = False) -> list[SlicerApp]:
+    """Installed slicers, best first. ``configured`` is a path the user picked in Settings."""
+    found: list[SlicerApp] = []
+    seen: set[str] = set()
+
+    def add(app: SlicerApp | None):
+        if app and app.path not in seen:
+            seen.add(app.path)
+            found.append(app)
+
+    if configured:
+        add(_app_from_path(configured))
+    home = Path.home()
+    if sys.platform == "win32":
+        roots = [os.environ.get(k) for k in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")]
+        roots.append(str(Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local")) / "Programs"))
+        for r in filter(None, roots):
+            add(_app_from_path(str(Path(r) / "Bambu Studio" / "bambu-studio.exe")))
+            add(_app_from_path(str(Path(r) / "BambuStudio" / "bambu-studio.exe")))
+            add(_app_from_path(str(Path(r) / "OrcaSlicer" / "orca-slicer.exe")))
+    elif sys.platform == "darwin":
+        for base in (Path("/Applications"), home / "Applications"):
+            add(_app_from_path(str(base / "BambuStudio.app")))
+            add(_app_from_path(str(base / "Bambu Studio.app")))
+            add(_app_from_path(str(base / "OrcaSlicer.app")))
+    else:
+        for exe in ("bambu-studio", "BambuStudio", "bambustudio", "orca-slicer", "OrcaSlicer"):
+            w = shutil.which(exe)
+            if w:
+                add(SlicerApp(_kind_from_path(w), [w], w))
+        for folder in (home / "Applications", home / "Downloads", home / "Desktop", home, Path("/opt")):
+            if folder.is_dir():
+                for img in sorted(folder.glob("*.AppImage")):
+                    low = img.name.lower()
+                    if "bambu" in low or "orca" in low:
+                        add(SlicerApp(_kind_from_path(img.name), [str(img)], str(img)))
+        if shutil.which("flatpak"):
+            for kind, app_id in FLATPAK_IDS.items():
+                try:
+                    ok = subprocess.run(["flatpak", "info", app_id], capture_output=True, timeout=10).returncode == 0
+                except (OSError, subprocess.SubprocessError):
+                    ok = False
+                if ok:
+                    add(SlicerApp(kind, ["flatpak", "run", "--filesystem=home", app_id], f"flatpak {app_id}"))
+    if include_prusa:
+        w = shutil.which("prusa-slicer")
+        if w:
+            add(SlicerApp("prusa", [w], w))
+    order = {"bambu": 0, "orca": 1, "prusa": 2}
+    return sorted(found, key=lambda a: (a.path != configured, order.get(a.kind, 9)))
+
+
+# ----------------------------------------------------------------------------------------------
+# profiles
+# ----------------------------------------------------------------------------------------------
+def _vendor(kind: str) -> dict:
+    return json.loads((paths.data_dir() / "vendor" / "bambustudio" / "flattened" / f"{kind}.json").read_text())
+
+
+def process_overrides(options) -> dict[str, str]:
+    """Settings for the squashed-model slice, as Bambu Studio string values."""
+    from ..engine import defaults
+
+    proc = _vendor("process")
+    o = {k: str(v) for k, v in defaults()["slicer_overrides_for_warped_slice"].items() if not k.startswith("_")}
+    # never fewer top layers than the vendor profile: the skin gets thinner where layers are bent
+    if int(proc.get("top_shell_layers", "5")) >= int(o.get("top_shell_layers", "4")):
+        o.pop("top_shell_layers", None)
+    o["sparse_infill_density"] = f"{int(options.infill_percent)}%"
+    o["enable_support"] = "1" if options.supports else "0"
+    return o
+
+
+def write_profiles(folder: Path, options) -> tuple[Path, Path, Path]:
+    folder.mkdir(parents=True, exist_ok=True)
+    machine, process, fil = _vendor("machine"), _vendor("process"), _vendor("filament")
+    process.update(process_overrides(options))
+    out = []
+    for name, data in (("machine", machine), ("process", process), ("filament", fil)):
+        p = folder / f"{name}.json"
+        p.write_text(json.dumps(data, indent=1))
+        out.append(p)
+    return out[0], out[1], out[2]
+
+
+# ----------------------------------------------------------------------------------------------
+# background slicing
+# ----------------------------------------------------------------------------------------------
+class SliceError(Exception):
+    pass
+
+
+def _popen_kwargs() -> dict:
+    if sys.platform == "win32":
+        return {"creationflags": 0x08000000}  # CREATE_NO_WINDOW
+    return {}
+
+
+def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Path, Path, Path],
+                  plate_type: str) -> tuple[list[str], Path]:
+    machine, process, fil = profiles
+    if app.kind == "prusa":
+        out = outdir / "sliced.gcode"
+        ini = paths.data_dir() / "process" / "prusaslicer_p1s_like.ini"
+        return app.cmd + ["--export-gcode", "--load", str(ini), "--output", str(out), str(model)], out
+    out = outdir / "sliced.gcode.3mf"
+    cmd = app.cmd + ["--slice", "1", "--arrange", "0", "--orient", "0",
+                     "--load-settings", f"{machine};{process}", "--load-filaments", str(fil),
+                     f"--curr_bed_type={plate_type}", "--outputdir", str(outdir),
+                     "--export-3mf", out.name, str(model)]
+    return cmd, out
+
+
+def slice_model(app: SlicerApp, model: Path, workdir: Path, options, progress=None,
+                timeout: float = 1800) -> Path:
+    """Slice ``model`` in the background and return the sliced file (.gcode.3mf or .gcode)."""
+    outdir = workdir / "slice"
+    if outdir.exists():
+        shutil.rmtree(outdir)
+    outdir.mkdir(parents=True)
+    profiles = write_profiles(workdir / "profiles", options)
+    cmd, out = slice_command(app, model, outdir, profiles, options.plate_type)
+    (workdir / "slice_command.txt").write_text(" ".join(shlex.quote(c) for c in cmd))
+    log = open(workdir / "slice_log.txt", "w", encoding="utf-8", errors="replace")
+    t0 = time.time()
+    try:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(outdir), **_popen_kwargs())
+    except OSError as e:
+        log.close()
+        raise SliceError(f"Couldn't start {app.label}: {e}") from e
+    try:
+        while proc.poll() is None:
+            el = time.time() - t0
+            if el > timeout:
+                proc.kill()
+                raise SliceError(f"{app.label} took longer than {int(timeout // 60)} minutes and was stopped.")
+            if progress:
+                progress("slice", min(0.95, 1 - 0.5 ** (el / 20)), f"Slicing with {app.label} ({int(el)} s)")
+            time.sleep(0.5)
+    finally:
+        log.close()
+    result = outdir / "result.json"  # Bambu/Orca CLI write their exit reason here
+    detail = ""
+    if result.exists():
+        try:
+            r = json.loads(result.read_text())
+            detail = r.get("error_string") or r.get("message") or ""
+        except (ValueError, OSError):
+            pass
+    if proc.returncode != 0 or not out.exists():
+        tail = (workdir / "slice_log.txt").read_text(errors="replace")[-600:].strip()
+        raise SliceError(f"{app.label} couldn't slice the model (code {proc.returncode}). "
+                         + (detail or tail or "No details were given."))
+    return out
+
+
+# ----------------------------------------------------------------------------------------------
+# opening files
+# ----------------------------------------------------------------------------------------------
+def open_in(app: SlicerApp | None, file: Path) -> None:
+    file = Path(file)
+    if app is not None and app.kind != "prusa":
+        if sys.platform == "darwin" and app.bundle:
+            subprocess.Popen(["open", "-a", app.bundle, str(file)])
+        else:
+            subprocess.Popen(app.cmd + [str(file)], **_popen_kwargs())
+        return
+    open_default(file)
+
+
+def open_default(file: Path) -> None:
+    if sys.platform == "win32":
+        os.startfile(str(file))  # noqa: S606 - user's own file
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(file)])
+    else:
+        subprocess.Popen(["xdg-open", str(file)])
+
+
+def reveal(file: Path) -> None:
+    file = Path(file)
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer", "/select,", str(file)])
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(file)])
+    else:
+        subprocess.Popen(["xdg-open", str(file.parent)])
+
+
+# ----------------------------------------------------------------------------------------------
+# editable Bambu Studio project with the post-processing hook (beta)
+# ----------------------------------------------------------------------------------------------
+def hook_command(job_dir: Path) -> str:
+    """The command Bambu Studio runs after slicing (it appends the G-code path)."""
+    exe = sys.executable
+    if paths.is_frozen():
+        return f'"{exe}" --postprocess --job "{job_dir}"'
+    return f'"{exe}" -m anyplanar.postprocess --job "{job_dir}"'
+
+
+def project_settings(options, hook: str) -> dict:
+    machine, process, fil = _vendor("machine"), _vendor("process"), _vendor("filament")
+    process.update(process_overrides(options))
+    cfg: dict = {}
+    for d in (machine, process, fil):
+        cfg.update({k: v for k, v in d.items() if k not in ("type", "name", "from", "inherits", "instantiation")})
+    cfg.update({
+        "printer_settings_id": machine["name"], "print_settings_id": process["name"],
+        "filament_settings_id": [fil["name"]], "curr_bed_type": options.plate_type,
+        "post_process": [hook], "from": "project", "name": "project_settings",
+        "version": "02.00.00.00",
+    })
+    return cfg
+
+
+def _model_settings(name: str) -> str:
+    from xml.sax.saxutils import quoteattr
+
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1">
+    <metadata key="name" value={quoteattr(name)}/>
+    <metadata key="extruder" value="1"/>
+    <part id="1" subtype="normal_part">
+      <metadata key="name" value={quoteattr(name)}/>
+    </part>
+  </object>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <metadata key="plater_name" value=""/>
+    <metadata key="locked" value="false"/>
+    <model_instance>
+      <metadata key="object_id" value="1"/>
+      <metadata key="instance_id" value="0"/>
+      <metadata key="identify_id" value="1"/>
+    </model_instance>
+  </plate>
+</config>
+"""
+
+
+def make_project(job, out: Path) -> Path:
+    """A Bambu Studio project: the squashed model on plate 1 + P1S settings + the anyplanar hook."""
+    from ..io.threemf import load_3mf, save_3mf
+
+    warped = load_3mf(job.dir / "warped.3mf", merge=True)
+    name = f"{job.name} (smoothed by anyplanar)"
+    warped.name = name
+    cfg = project_settings(job.options, hook_command(job.dir))
+    save_3mf(out, warped,
+             metadata={"Application": "BambuStudio-02.00.00.00", "BambuStudio:3mfVersion": "1",
+                       "Title": name, "Description": "Made by anyplanar. The top looks squashed on purpose: "
+                       "it is bent back into curves when you press Slice."},
+             extra_files={"Metadata/project_settings.config": json.dumps(cfg, indent=1),
+                          "Metadata/model_settings.config": _model_settings(name)})
+    return out

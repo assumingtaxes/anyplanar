@@ -1,0 +1,623 @@
+"""The anyplanar job engine — one place that the app, the command line and the Bambu Studio
+post-processing hook all use.
+
+A *job* is a folder (``paths.jobs_dir()/<id>``) holding the imported model, the analysis, the
+layer field, the squashed ("warped") model handed to the slicer, and job.json. Steps:
+
+    create  -> copy + read the model (3MF / STL / OBJ)
+    analyze -> choose rotation, put it on the plate, compute what the P1S head can follow,
+               build the layer field, colour the preview
+    prepare -> refine + warp the mesh, write warped.3mf (what the slicer sees)
+    [slice] -> Bambu Studio / OrcaSlicer in the background (integrations.bambu_studio),
+               or the user slices warped.3mf themselves, or Bambu Studio's post-processing
+               hook hands us the G-code
+    finish  -> align with the slicer's placement, bend layers back, polish edges (ZAA on what
+               the curved layers could not reach), cap Z-speed / flow, safety check, write
+               <name>_smooth.gcode.3mf
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import re
+import secrets
+import shutil
+import time
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from . import paths
+from .geometry.clearance import ToolheadModel, printable_envelope
+from .geometry.heightfield import Grid, HeightField, rasterize_upper_envelope
+from .io import bambu
+from .io import gcode as G
+from .io.meshio import load_mesh, unit_warning
+from .io.threemf import Mesh, save_3mf
+from .layers.field import ColumnRampField, build_column_ramp
+from .planning.feed import limit_program
+from .safety import check_program
+from .toolpath import zaa
+from .toolpath.warp import refine_mesh, unwarp_gcode, warp_mesh
+
+PLATE_SIZE = (256.0, 256.0)
+PLATE_TYPES = ["Textured PEI Plate", "Cool Plate", "Engineering Plate", "High Temp Plate"]
+SAFETY_MARGIN_MM = {"careful": 1.0, "standard": 0.5}
+ANALYSIS_RES = 0.25
+ROTATION_RES = 0.5
+
+# slicer feature names (Bambu/Orca, Prusa) used to find the part's outline and for edge polish
+OUTLINE_FEATURES = {"Outer wall", "External perimeter", "Overhang wall", "Overhang perimeter"}
+NON_PART_FEATURES = {"", "Custom", "Skirt", "Brim", "Skirt/Brim", "Prime tower", "Wipe tower", "Support",
+                     "Support interface", "Support transition", "Support material",
+                     "Support material interface", "Purge"}
+POLISH_FEATURES = {"Top surface", "Top solid infill", "Ironing", "Outer wall", "External perimeter"}
+
+Progress = Callable[[str, float, str], None]
+
+
+def _noop(step: str, frac: float, msg: str) -> None:
+    pass
+
+
+class EngineError(Exception):
+    """An error with a message meant for the user."""
+
+
+# ----------------------------------------------------------------------------------------------
+# options & bundled data
+# ----------------------------------------------------------------------------------------------
+@dataclass
+class Options:
+    safety: str = "careful"  # careful | standard (head clearance margin)
+    auto_rotate: bool = True
+    rotation_deg: float | None = None  # manual override (degrees about Z)
+    polish_edges: bool = True  # Z anti-aliasing on what curved layers cannot reach
+    plate_type: str = "Textured PEI Plate"
+    infill_percent: int = 15
+    supports: bool = False
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "Options":
+        d = dict(d or {})
+        known = {k: d[k] for k in cls.__dataclass_fields__ if k in d}
+        o = cls(**known)
+        if o.safety not in SAFETY_MARGIN_MM:
+            o.safety = "careful"
+        if o.plate_type not in PLATE_TYPES:
+            o.plate_type = PLATE_TYPES[0]
+        o.infill_percent = int(min(100, max(0, int(o.infill_percent))))
+        if o.rotation_deg is not None:
+            o.rotation_deg = float(o.rotation_deg) % 360.0
+        return o
+
+
+def defaults() -> dict:
+    return json.loads((paths.data_dir() / "process" / "nonplanar_defaults.json").read_text())
+
+
+def filament() -> dict:
+    return json.loads((paths.data_dir() / "filaments" / "bambu_pla_basic.json").read_text())
+
+
+def head_model(safety: str = "careful") -> ToolheadModel:
+    head = ToolheadModel.load(paths.data_dir() / "toolheads" / "bambu_p1s_stock.json")
+    return replace(head, margin=SAFETY_MARGIN_MM.get(safety, 1.0))
+
+
+# ----------------------------------------------------------------------------------------------
+# geometry helpers
+# ----------------------------------------------------------------------------------------------
+def rotate_z(mesh: Mesh, deg: float) -> Mesh:
+    if not deg:
+        return mesh
+    a = math.radians(deg)
+    c, s = math.cos(a), math.sin(a)
+    v = mesh.vertices.copy()
+    ctr = 0.5 * (v[:, :2].min(0) + v[:, :2].max(0))
+    x, y = v[:, 0] - ctr[0], v[:, 1] - ctr[1]
+    v[:, 0], v[:, 1] = ctr[0] + c * x - s * y, ctr[1] + s * x + c * y
+    return Mesh(v, mesh.faces, name=mesh.name)
+
+
+def place_on_plate(mesh: Mesh) -> Mesh:
+    """Centre on the P1S plate and set it down on the bed (what Bambu Studio does on import)."""
+    v = mesh.vertices.copy()
+    lo, hi = v.min(0), v.max(0)
+    v[:, 0] += PLATE_SIZE[0] / 2 - 0.5 * (lo[0] + hi[0])
+    v[:, 1] += PLATE_SIZE[1] / 2 - 0.5 * (lo[1] + hi[1])
+    v[:, 2] -= lo[2]
+    return Mesh(v, mesh.faces, name=mesh.name)
+
+
+def clamped_volume(mesh: Mesh, head: ToolheadModel, res: float, allowance: float) -> float:
+    hf = rasterize_upper_envelope(mesh, res, upward_only=True)
+    T = printable_envelope(hf.z, res, head, allowance)
+    return float(np.nansum(hf.z - T) * res * res)
+
+
+def choose_rotation(mesh: Mesh, head: ToolheadModel, allowance: float, step: int = 15,
+                    progress: Progress = _noop) -> tuple[float, dict]:
+    """Rotate about Z so that rises run where the P1S head has the most room (front-to-back).
+    Keeps the user's orientation unless another angle is clearly better."""
+    scores = {}
+    angles = list(range(0, 180, step))
+    for i, a in enumerate(angles):
+        scores[a] = clamped_volume(place_on_plate(rotate_z(mesh, a)), head, ROTATION_RES, allowance)
+        progress("analyze", 0.1 + 0.4 * (i + 1) / len(angles), "Trying rotations for the smoothest result")
+    best = min(scores, key=scores.get)
+    if scores[0] - scores[best] < max(5.0, 0.05 * scores[0]):
+        best = 0
+    return float(best), {str(k): round(v, 1) for k, v in scores.items()}
+
+
+def shift_field(field: ColumnRampField, dx: float, dy: float) -> ColumnRampField:
+    g = field.target.grid
+    tg = HeightField(Grid(g.x0 + dx, g.y0 + dy, g.res, g.nx, g.ny), field.target.z)
+    return ColumnRampField(tg, field.z_base, field.z_top_slicer, field.nominal_h, field.report)
+
+
+def _b64(a: np.ndarray) -> str:
+    return base64.b64encode(np.ascontiguousarray(a).tobytes()).decode("ascii")
+
+
+def _fmt_time(seconds: float) -> str:
+    seconds = int(round(seconds))
+    h, m = divmod(seconds // 60, 60)
+    return f"{h} h {m} min" if h else f"{m} min"
+
+
+# ----------------------------------------------------------------------------------------------
+# job
+# ----------------------------------------------------------------------------------------------
+class Job:
+    def __init__(self, folder: Path):
+        self.dir = Path(folder)
+        self.meta: dict = json.loads((self.dir / "job.json").read_text()) if (self.dir / "job.json").exists() else {}
+
+    # --- lifecycle ----------------------------------------------------------------------------
+    @classmethod
+    def create(cls, source: bytes | str | Path, filename: str | None = None, root: Path | None = None) -> "Job":
+        if not isinstance(source, (bytes, bytearray)):
+            filename = filename or Path(source).name
+            source = Path(source).read_bytes()
+        if not filename:
+            raise EngineError("A file name is needed to know the file type.")
+        ext = Path(filename).suffix.lower()
+        try:
+            mesh = load_mesh(bytes(source), filename)
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            raise EngineError(f"Couldn't read {filename}: {e}") from e
+        if len(mesh.faces) == 0:
+            raise EngineError(f"{filename} has no triangles.")
+        job_id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+        folder = (root or paths.jobs_dir()) / job_id
+        folder.mkdir(parents=True)
+        (folder / f"source{ext}").write_bytes(source)
+        np.savez_compressed(folder / "mesh.npz", vertices=mesh.vertices, faces=mesh.faces)
+        name = re.sub(r"[^\w\- ]+", "_", Path(filename).stem).strip() or "part"
+        job = cls(folder)
+        size = (mesh.bounds[1] - mesh.bounds[0]).tolist()
+        job.meta = {"id": job_id, "name": name, "filename": filename, "created": time.time(),
+                    "triangles": int(len(mesh.faces)), "size_mm": [round(s, 2) for s in size],
+                    "unit_warning": unit_warning(mesh), "status": "new"}
+        job.save()
+        return job
+
+    @classmethod
+    def open(cls, job_id: str, root: Path | None = None) -> "Job":
+        if not re.fullmatch(r"[\w\-]+", job_id):
+            raise EngineError("bad job id")
+        folder = (root or paths.jobs_dir()) / job_id
+        if not (folder / "job.json").exists():
+            raise EngineError("That job no longer exists.")
+        return cls(folder)
+
+    def save(self) -> None:
+        tmp = self.dir / "job.json.tmp"
+        tmp.write_text(json.dumps(self.meta, indent=2, default=float))
+        tmp.replace(self.dir / "job.json")
+
+    @property
+    def id(self) -> str:
+        return self.meta["id"]
+
+    @property
+    def name(self) -> str:
+        return self.meta["name"]
+
+    @property
+    def options(self) -> Options:
+        return Options.from_dict(self.meta.get("options"))
+
+    def base_mesh(self) -> Mesh:
+        d = np.load(self.dir / "mesh.npz")
+        return Mesh(d["vertices"], d["faces"], name=self.name)
+
+    def placed_mesh(self) -> Mesh:
+        return place_on_plate(rotate_z(self.base_mesh(), self.meta.get("rotation_deg", 0.0)))
+
+    def surface(self) -> HeightField:
+        d = np.load(self.dir / "analysis.npz")
+        x0, y0, res, nx, ny = d["grid"]
+        return HeightField(Grid(float(x0), float(y0), float(res), int(nx), int(ny)), d["S"])
+
+    def field(self) -> ColumnRampField:
+        f = ColumnRampField.load(self.dir / "field.npz")
+        f.report = self.meta.get("field", {})
+        return f
+
+
+# ----------------------------------------------------------------------------------------------
+# analyze
+# ----------------------------------------------------------------------------------------------
+def analyze(job: Job, options: Options | None = None, progress: Progress = _noop) -> dict:
+    options = options or job.options
+    d = defaults()
+    head = head_model(options.safety)
+    allowance = d["layer_allowance_mm"]
+    base = job.base_mesh()
+    progress("analyze", 0.05, "Checking what the print head can reach")
+    rotation_scores = None
+    if options.rotation_deg is not None:
+        angle = options.rotation_deg
+    elif options.auto_rotate:
+        angle, rotation_scores = choose_rotation(base, head, allowance, progress=progress)
+    else:
+        angle = 0.0
+    mesh = place_on_plate(rotate_z(base, angle))
+    size = mesh.bounds[1] - mesh.bounds[0]
+    if size[0] > PLATE_SIZE[0] or size[1] > PLATE_SIZE[1]:
+        raise EngineError("This part doesn't fit on the P1S plate (256 × 256 mm).")
+    progress("analyze", 0.6, "Mapping the top surface")
+    hf = rasterize_upper_envelope(mesh, ANALYSIS_RES, upward_only=True)
+    T = printable_envelope(hf.z, ANALYSIS_RES, head, allowance)
+    valid = ~np.isnan(hf.z)
+    clamp = np.where(valid, hf.z - T, np.nan)
+    slope = hf.slope_deg()
+    curved = valid & (np.nan_to_num(slope) > 0.75)
+    reach = valid & (np.nan_to_num(clamp) <= 0.05)
+    cell = ANALYSIS_RES ** 2
+    curved_area = float(curved.sum() * cell)
+    smooth_curved = float((curved & reach).sum() * cell)
+    smooth_share = smooth_curved / curved_area if curved_area > 0 else 1.0
+    progress("analyze", 0.8, "Planning curved layers")
+    field = build_column_ramp(HeightField(hf.grid, T), d["nominal_layer_height_mm"], d["min_layer_thickness_mm"],
+                              d["max_layer_thickness_mm"], first_layer_h=d["first_layer_height_mm"],
+                              smooth_sigma_mm=d["envelope_smoothing_sigma_mm"])
+    g = hf.grid
+    np.savez_compressed(job.dir / "analysis.npz", S=hf.z, T=T, grid=np.array([g.x0, g.y0, g.res, g.nx, g.ny], float))
+    field.save(job.dir / "field.npz")
+
+    if curved_area < 1.0:
+        verdict, headline = "flat", "The top of this part is flat"
+        detail = ("Flat tops already print perfectly smooth, so there's nothing for anyplanar to improve. "
+                  "Print it normally in Bambu Studio.")
+    elif smooth_share >= 0.95:
+        verdict, headline = "great", "The whole curved top can print smooth"
+        detail = "The nozzle can follow every curved area of the top surface, so the stair-steps disappear."
+    elif smooth_share >= 0.6:
+        verdict, headline = "good", "Most of the curved top can print smooth"
+        detail = ("Curved layers can't reach the orange areas without the P1S print head (its fan ducts sit "
+                  "low) touching the part. "
+                  + ("They get edge polishing instead, which makes the steps much finer." if options.polish_edges
+                     else "They keep normal layers (turn on edge polishing to soften them)."))
+    else:
+        verdict, headline = "limited", "Only part of the curved top can print smooth"
+        detail = ("Much of this top is too steep or too tall for curved layers: the P1S print head would "
+                  "touch the part. Edge polishing still softens the steps there. Try tilting the part in your "
+                  "CAD so the curved surface faces up more.")
+    notes = []
+    if not field.report.get("feasible", True):
+        notes.append("This part is thin compared with how much its top curves, so a few layers will be "
+                     "slightly thicker or thinner than ideal.")
+    if job.meta.get("unit_warning"):
+        notes.insert(0, job.meta["unit_warning"])
+
+    summary = {
+        "verdict": verdict, "headline": headline, "detail": detail, "notes": notes,
+        "smooth_percent": int(round(100 * smooth_share)),
+        "curved_area_cm2": round(curved_area / 100, 1),
+        "top_relief_mm": round(float(np.nanmax(hf.z) - np.nanmin(hf.z)), 1) if valid.any() else 0.0,
+        "max_slope_deg": round(float(np.nanmax(slope)), 0) if valid.any() else 0.0,
+        "rotation_deg": angle, "rotation_scores": rotation_scores,
+        "layers_bent": int(field.report.get("band_layers", 0)),
+        "size_mm": [round(float(s), 1) for s in size],
+    }
+    job.meta.update({"options": asdict(options), "rotation_deg": angle, "analysis": summary,
+                     "field": field.report, "status": "analyzed"})
+    for k in ("prepared", "result", "error"):
+        job.meta.pop(k, None)
+    job.save()
+    progress("analyze", 1.0, "Done")
+    return summary
+
+
+def preview(job: Job) -> dict:
+    """Mesh + per-face category for the 3D view: 0 printed normally (walls, underside),
+    1 smooth (curved layers or flat), 2 edge-polished / out of reach."""
+    mesh = job.placed_mesh()
+    S = job.surface()
+    d = np.load(job.dir / "analysis.npz")
+    clamp = HeightField(S.grid, d["S"] - d["T"])
+    tri = mesh.triangles()
+    c = tri.mean(axis=1)
+    n = mesh.face_normals()
+    s_at = S.sample(c[:, 0], c[:, 1], order=1, fill=np.nan)
+    cl_at = clamp.sample(c[:, 0], c[:, 1], order=1, fill=0.0)
+    top = (n[:, 2] > 0.05) & np.isfinite(s_at) & (np.abs(np.nan_to_num(s_at, nan=-1e9) - c[:, 2]) < 0.4)
+    cls = np.zeros(len(tri), np.uint8)
+    cls[top] = 1
+    cls[top & (np.nan_to_num(cl_at) > 0.08)] = 2
+    return {"positions": _b64(mesh.vertices.astype(np.float32)), "indices": _b64(mesh.faces.astype(np.uint32)),
+            "classes": _b64(cls), "bounds": mesh.bounds.round(3).tolist(), "plate": list(PLATE_SIZE)}
+
+
+# ----------------------------------------------------------------------------------------------
+# prepare (warp)
+# ----------------------------------------------------------------------------------------------
+def prepare(job: Job, progress: Progress = _noop) -> Path:
+    if job.meta.get("status") not in ("analyzed", "prepared", "done", "failed") or not (job.dir / "field.npz").exists():
+        raise EngineError("Analyse the model first.")
+    d = defaults()
+    field = job.field()
+    progress("plan", 0.2, "Planning curved layers")
+    mesh = job.placed_mesh()
+    refined = refine_mesh(mesh, d["mesh_refine_max_edge_mm"], z_range=(field.z_base, np.inf))
+    progress("plan", 0.6, "Squashing the curved top flat for the slicer")
+    warped = warp_mesh(refined, field)
+    warped.name = f"{job.name} (anyplanar)"
+    out = job.dir / "warped.3mf"
+    save_3mf(out, warped)
+    b = warped.bounds
+    job.meta["prepared"] = {"footprint": [float(b[0, 0]), float(b[0, 1]), float(b[1, 0]), float(b[1, 1])],
+                            "slicer_top_z": float(b[1, 2]), "real_top_z": float(mesh.bounds[1, 2]),
+                            "warped": out.name, "time": time.time()}
+    job.meta["status"] = "prepared"
+    job.save()
+    progress("plan", 1.0, "Done")
+    return out
+
+
+# ----------------------------------------------------------------------------------------------
+# finish (unwarp + polish + checks)
+# ----------------------------------------------------------------------------------------------
+def outline_bbox(lines: list[G.Line]) -> tuple[np.ndarray, float] | None:
+    """XY bounding box of the part's outer walls in the sliced G-code and its top Z."""
+    pts, zmax, fallback = [], 0.0, []
+    for ln in lines:
+        m = ln.move
+        if m is None or m.e <= 0 or m.xy_length <= 0:
+            continue
+        if m.feature in OUTLINE_FEATURES:
+            pts.append((m.x0, m.y0))
+            pts.append((m.x1, m.y1))
+            zmax = max(zmax, m.z1)
+        elif m.feature not in NON_PART_FEATURES and m.layer >= 1:
+            fallback.append((m.x0, m.y0))
+            fallback.append((m.x1, m.y1))
+            zmax = max(zmax, m.z1)
+    p = np.array(pts or fallback, float)
+    if len(p) == 0:
+        return None
+    return np.array([p[:, 0].min(), p[:, 1].min(), p[:, 0].max(), p[:, 1].max()]), zmax
+
+
+def body_range(lines: list[G.Line]) -> tuple[int, int]:
+    """Indices of the printed body: from the first layer change to the last extrusion of the
+    part. The machine start sequence before it and the end sequence after it are not bent."""
+    start = next((i for i, ln in enumerate(lines) if ln.move is not None and ln.move.layer >= 1), None)
+    end = None
+    for i in range(len(lines) - 1, -1, -1):
+        m = lines[i].move
+        if m is not None and m.e > 0 and m.xy_length > 0 and m.feature not in NON_PART_FEATURES:
+            end = i
+            break
+    if start is None or end is None or end < start:
+        raise EngineError("Couldn't find the printed layers in the sliced file.")
+    return start, end
+
+
+def raise_end_section(lines: list[G.Line], lift: float, z_base: float) -> list[G.Line]:
+    """After the last printed layer the slicer's end sequence still uses squashed heights
+    (e.g. Bambu's "G1 Z{max_layer_z + 0.5}"), which could drive the nozzle into the real,
+    taller curved top. Raise every absolute Z above the bent band by the height difference."""
+    if lift <= 1e-6:
+        return lines
+    out, absolute = [], True
+    for ln in lines:
+        code = ln.raw.split(";", 1)[0].strip().upper()
+        head = code.split()[0] if code else ""
+        if head == "G91":
+            absolute = False
+        elif head == "G90":
+            absolute = True
+        if absolute and head in ("G0", "G1", "G2", "G3") and " Z" in f" {code}":
+            words = ln.raw.split(";", 1)
+            parts = words[0].split()
+            for k, w in enumerate(parts):
+                if w[:1] in "Zz":
+                    try:
+                        z = float(w[1:])
+                    except ValueError:
+                        continue
+                    if z > z_base:
+                        parts[k] = f"Z{z + lift:.3f}"
+            raw = " ".join(parts) + ((" ;" + words[1]) if len(words) > 1 else "")
+            out.append(G.Line(raw, ln.move, False))
+        else:
+            out.append(ln)
+    return out
+
+
+def match_score(prep: dict, bbox: np.ndarray, top_z: float) -> float | None:
+    """How well a sliced part matches a prepared job (None = no match). Lower is better."""
+    fp = np.array(prep["footprint"])
+    size_exp = fp[2:] - fp[:2]
+    size_got = bbox[2:] - bbox[:2]
+    ds = size_got - size_exp  # outer-wall centre lines sit ~half a line width inside the model
+    if np.any(ds > 0.6) or np.any(ds < -2.5):
+        return None
+    dz = abs(top_z - prep["slicer_top_z"])
+    if dz > 0.75:
+        return None
+    return float(np.abs(ds + 0.45).sum() + dz)
+
+
+def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, dict]:
+    if "prepared" not in job.meta:
+        raise EngineError("This job hasn't been prepared for slicing yet.")
+    d = defaults()
+    options = job.options
+    prep = job.meta["prepared"]
+    progress("finish", 0.05, "Reading the sliced file")
+    lines = G.parse(text)
+    ob = outline_bbox(lines)
+    if ob is None:
+        raise EngineError("The sliced file contains no part (no walls found).")
+    bbox, top_z = ob
+    if match_score(prep, bbox, top_z) is None:
+        raise EngineError(
+            "The sliced part doesn't match the prepared model. Slice the squashed model exactly as "
+            "anyplanar made it: don't rotate or scale it, and keep it alone on the plate.")
+    fp = np.array(prep["footprint"])
+    dx = float(0.5 * (bbox[0] + bbox[2]) - 0.5 * (fp[0] + fp[2]))
+    dy = float(0.5 * (bbox[1] + bbox[3]) - 0.5 * (fp[1] + fp[3]))
+    # Bambu Studio (--arrange 0) and PrusaSlicer keep the part exactly where anyplanar put it;
+    # small apparent offsets come from the outline estimate itself (wall inset at corners).
+    if abs(dx) < 0.75 and abs(dy) < 0.75:
+        dx = dy = 0.0
+    field = shift_field(job.field(), dx, dy)
+    progress("finish", 0.2, "Bending the layers back into curves")
+    a, b = body_range(lines)
+    body = unwarp_gcode(lines[a:b + 1], field, max_seg=d["unwarp_max_segment_mm"])
+    lift = max(0.0, prep["real_top_z"] - prep["slicer_top_z"])
+    lines = lines[:a] + body + raise_end_section(lines[b + 1:], lift, field.z_base)
+    polished = 0
+    if options.polish_edges:
+        progress("finish", 0.5, "Polishing edges the curved layers can't reach")
+        S = job.surface()
+        S = HeightField(Grid(S.grid.x0 + dx, S.grid.y0 + dy, S.grid.res, S.grid.nx, S.grid.ny), S.z)
+        before = sum(1 for ln in lines if ln.modified)
+        lines = zaa.apply_zaa(lines, S, d["nominal_layer_height_mm"], features=POLISH_FEATURES,
+                              max_frac=d["zaa"]["max_offset_fraction_of_layer"], min_dz=d["zaa"]["min_z_offset_mm"])
+        polished = sum(1 for ln in lines if ln.modified) - before
+    progress("finish", 0.65, "Limiting Z speed and flow")
+    fil = filament()
+    lines = limit_program(lines, vz_max=d["speeds_mm_s"]["z_max"], max_vol_speed=fil["max_volumetric_speed_mm3_s"])
+    progress("check", 0.7, "Safety check: making sure the print head never touches the part")
+    chk = check_program(lines, head_model(options.safety), expected_max_z=prep["real_top_z"],
+                        max_slope_deg=float(job.meta.get("analysis", {}).get("max_slope_deg", 35.0)))
+    if not chk.ok:
+        raise EngineError("Safety check failed, so no print file was made: " + " ".join(chk.problems))
+    progress("package", 0.9, "Writing the print file")
+    out = G.emit(lines)
+    report = {"offset_mm": [round(dx, 2), round(dy, 2)], "polished_moves": polished, "check": chk.as_dict(),
+              "bent_moves": sum(1 for ln in lines if ln.modified)}
+    return out, report
+
+
+_TIME_RE = re.compile(r";\s*(?:model printing time|estimated printing time \(normal mode\)|total estimated time)"
+                      r"\s*[:=]\s*([^;\n]+)", re.IGNORECASE)
+
+
+def _print_time(text: str) -> str | None:
+    m = _TIME_RE.search(text[:20000]) or _TIME_RE.search(text[-20000:])
+    return m.group(1).strip() if m else None
+
+
+def unique_path(folder: Path, stem: str, suffix: str) -> Path:
+    p = folder / f"{stem}{suffix}"
+    k = 2
+    while p.exists():
+        p = folder / f"{stem} ({k}){suffix}"
+        k += 1
+    return p
+
+
+def finish(job: Job, sliced: str | Path, out_dir: Path | None = None, progress: Progress = _noop) -> Path:
+    """Finish a sliced file (.gcode.3mf from Bambu Studio / OrcaSlicer, or plain .gcode)."""
+    sliced = Path(sliced)
+    is_3mf = sliced.name.lower().endswith(".3mf")
+    try:
+        if is_3mf:
+            plates = bambu.list_plates(sliced)
+            if not plates:
+                raise EngineError("This 3MF has no sliced plate in it. In Bambu Studio use "
+                                  "File → Export → Export plate sliced file.")
+            text = bambu.read_plate_gcode(sliced, plates[0])
+        else:
+            text = sliced.read_text(encoding="utf-8", errors="replace")
+        out_text, report = finish_text(job, text, progress)
+        out_dir = out_dir or paths.output_dir()
+        if is_3mf:
+            out = unique_path(out_dir, f"{job.name}_smooth", ".gcode.3mf")
+            bambu.write_gcode_3mf(sliced, out_text, out, plate=plates[0])
+        else:
+            out = unique_path(out_dir, f"{job.name}_smooth", ".gcode")
+            out.write_text(out_text, encoding="utf-8")
+        shutil.copy2(out, job.dir / ("result.gcode.3mf" if is_3mf else "result.gcode"))
+    except EngineError as e:
+        job.meta.update({"status": "failed", "error": str(e)})
+        job.save()
+        raise
+    report.update({"output": str(out), "print_time": _print_time(text), "time": time.time()})
+    job.meta.update({"status": "done", "result": report})
+    job.meta.pop("error", None)
+    job.save()
+    progress("package", 1.0, "Done")
+    return out
+
+
+def toolpaths(job: Job, max_segments: int = 250_000) -> dict:
+    """The bent layers of the finished file, for the 3D view (line segments + layer index)."""
+    res = job.dir / "result.gcode.3mf"
+    if res.exists():
+        text = bambu.read_plate_gcode(res, bambu.list_plates(res)[0])
+    elif (job.dir / "result.gcode").exists():
+        text = (job.dir / "result.gcode").read_text(encoding="utf-8", errors="replace")
+    else:
+        raise EngineError("No finished file yet.")
+    zb = job.meta.get("field", {}).get("z_base", 0.0)
+    segs, lay = [], []
+    for m in G.moves(G.parse(text)):
+        if m.e > 0 and m.xy_length > 0 and max(m.z0, m.z1) > zb and m.feature not in NON_PART_FEATURES:
+            segs.append((m.x0, m.y0, m.z0, m.x1, m.y1, m.z1))
+            lay.append(m.layer)
+    a = np.array(segs, np.float32).reshape(-1, 6)
+    l = np.array(lay, np.int32)
+    if len(a) > max_segments:  # keep the topmost layers
+        keep = np.argsort(-l, kind="stable")[:max_segments]
+        keep.sort()
+        a, l = a[keep], l[keep]
+    lmin = int(l.min()) if len(l) else 0
+    return {"segments": _b64(a), "layers": _b64((l - lmin).astype(np.uint16)), "count": int(len(a)),
+            "layer_count": int(l.max() - lmin + 1) if len(l) else 0}
+
+
+# ----------------------------------------------------------------------------------------------
+# find the job that a sliced G-code belongs to (Bambu Studio post-processing hook)
+# ----------------------------------------------------------------------------------------------
+def find_job_for_gcode(lines: list[G.Line], root: Path | None = None, max_age_days: float = 60) -> Job | None:
+    ob = outline_bbox(lines)
+    if ob is None:
+        return None
+    bbox, top_z = ob
+    best, best_score = None, None
+    now = time.time()
+    for folder in sorted((root or paths.jobs_dir()).glob("*/job.json"), reverse=True)[:200]:
+        try:
+            job = Job(folder.parent)
+        except (OSError, ValueError):
+            continue
+        prep = job.meta.get("prepared")
+        if not prep or now - prep.get("time", 0) > max_age_days * 86400:
+            continue
+        sc = match_score(prep, bbox, top_z)
+        if sc is not None and (best_score is None or sc < best_score - 1e-9):
+            best, best_score = job, sc
+    return best

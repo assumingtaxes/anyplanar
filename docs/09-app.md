@@ -1,0 +1,134 @@
+# 09 — The anyplanar app
+
+A double-click desktop app for people who don't want a command line. You drop a model, press **Make it
+smooth**, and open the result in Bambu Studio to print as usual.
+
+![The app after analysing a model](img/app_review.jpg)
+
+## Getting it
+
+The app is built for Windows, macOS (Apple silicon and Intel) and Linux by the **Build app** GitHub
+Actions workflow (`.github/workflows/build-app.yml`) on every push that touches the code:
+
+1. On GitHub, open **Actions → Build app**, pick the latest green run, and download the artifact for your
+   computer (you need to be signed in to GitHub). Pushing a tag such as `v0.1.0` also publishes the files
+   as a GitHub release, which anyone can download.
+2. Install it:
+   - **Windows:** run `anyplanar-setup-windows.exe`. It installs for your user only (no admin rights) and
+     adds anyplanar to the Start menu. The `-portable.zip` runs without installing.
+   - **macOS:** unzip and drag `anyplanar.app` to Applications. The app isn't signed by Apple yet, so the
+     first time, right-click it and choose **Open**. On macOS 15 and later, open it once, then go to
+     **System Settings → Privacy & Security → Open Anyway**.
+   - **Linux:** extract `anyplanar-linux.tar.gz` and run `anyplanar/anyplanar`. It opens in your web
+     browser.
+
+You also need **Bambu Studio** installed, the normal one from Bambu Lab. anyplanar finds it in the usual
+places. If it doesn't, the button at the top right lets you point to it.
+
+From source: `pip install -e ".[app]"`, then run `anyplanar-app` (or `python -m anyplanar.app`). Without
+`pywebview` it opens in the browser instead of its own window.
+
+## Using it
+
+1. **Drop a model** (3MF, STL or OBJ) onto the window, or try one of the samples. anyplanar checks the top
+   surface against the P1S print head and colours the model:
+   - **green**: prints smooth with curved layers;
+   - **orange**: curved layers can't reach it without the head (mostly the low fan ducts) touching the
+     part, so it gets edge polishing (Z anti-aliasing) instead;
+   - **grey**: printed normally (walls and the underside).
+
+   The panel says how much of the curved top will be smooth. It also notes whether the part was turned on
+   the plate to give the head more room, and anything odd (for example a model that looks like it was
+   exported in metres or inches).
+2. **Make it smooth.** anyplanar squashes the curved top flat, has Bambu Studio slice it in the background
+   with the stock *P1S 0.4 nozzle* and *Bambu PLA Basic* settings, bends the layers back into curves, polishes
+   the orange areas, caps Z speed and flow, and runs a full collision check with the P1S print head. The
+   result is saved as `<name>_smooth.gcode.3mf` in `Documents/anyplanar`.
+3. **Open in Bambu Studio** and press **Print plate**. **Don't press Slice again:** that would replace the
+   curved layers with normal flat ones.
+
+The **Print paths** view shows the bent layers of the finished file; the slider steps through them.
+
+### Settings in the panel
+
+| setting | what it does |
+|---|---|
+| Room around the print head | *Careful* (default) keeps 1 mm of extra clearance around the sock, ducts and fan. *Standard* keeps 0.5 mm and reaches a little more. The nozzle cone itself is modelled exactly. |
+| Turn for the best result | tries 12 rotations about Z and keeps the one where the head can follow the most. It keeps your orientation unless another is clearly better. |
+| Polish steep edges | Z anti-aliasing on the areas curved layers can't reach. |
+| Plate | the build plate type (for bed temperature). |
+| More settings → Infill, Supports | passed to Bambu Studio. |
+
+### Other ways to slice
+
+- **Slice it myself:** anyplanar gives you the squashed model (`<name>_for_slicing.3mf`). Slice it in
+  Bambu Studio with the P1S 0.4 nozzle and PLA Basic, without moving, turning or scaling it. Export the
+  plate (*File → Export → Export plate sliced file*) and drop the `.gcode.3mf` back into anyplanar. You
+  can drop it on the start screen too: anyplanar recognises which model it belongs to.
+- **Change settings in Bambu Studio first (beta):** anyplanar opens an editable Bambu Studio project
+  with the squashed model, the P1S settings and a post-processing script. You change whatever you like
+  (infill, walls, supports, colours) and press Slice; Bambu Studio then runs anyplanar, which bends the
+  layers before the preview appears. Don't move, turn or scale the part.
+
+## When something goes wrong
+
+| message | what to do |
+|---|---|
+| *Bambu Studio not found* | Click it (top right) and choose the Bambu Studio program, or use *Slice it myself*. |
+| *Bambu Studio couldn't slice the model* | The message includes Bambu Studio's reason. The slice log is in the job folder (below). |
+| *Safety check failed, so no print file was made* | The finished file would have let the print head touch the part. Nothing was saved. Try *Careful* mode, or tilt the part in your CAD so the curved surface faces up more. |
+| *The sliced part doesn't match the prepared model* | The part was moved, turned or scaled in Bambu Studio, or other parts were on the plate. Slice the squashed model exactly as it came out. |
+| *This part doesn't fit on the P1S plate* | The model is larger than 256 × 256 mm, often because it was exported in the wrong units. |
+
+Where anyplanar keeps its files:
+
+| what | Windows | macOS | Linux |
+|---|---|---|---|
+| finished files | `Documents\anyplanar` (change it in Settings) | `~/Documents/anyplanar` | `~/Documents/anyplanar` |
+| jobs, logs, settings | `%LOCALAPPDATA%\anyplanar` | `~/Library/Application Support/anyplanar` | `~/.local/share/anyplanar` |
+
+Each job folder holds the original model, the analysis, the squashed model, the slicer command and log,
+and the result. `postprocess.log` records every run of the Bambu Studio hook; `app.log` holds errors from
+the windowed app.
+
+## How it's built
+
+```
+anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
+ └─ app/launcher.py   native window (pywebview: WebView2 / WKWebView) or the default browser;
+                      "--postprocess" makes the same executable the Bambu Studio hook
+     └─ app/server.py   local HTTP server on 127.0.0.1, random port, per-session token
+         ├─ app/web/    index.html · app.js · viewer.js (three.js) · style.css
+         ├─ engine.py   jobs: create → analyze → prepare → finish (shared with CLI and hook)
+         ├─ integrations/bambu_studio.py   find Bambu Studio, write profiles, CLI slice, open files,
+         │                                  editable project with the post-processing hook
+         └─ safety.py   replays the finished G-code against the physical P1S head
+```
+
+- **Why a local web page in a window:** one UI for all three platforms, a real 3D viewer (three.js), and
+  the same Python engine the command line and the hook use. The server only listens on the loopback
+  interface. It checks the `Host` header (against DNS rebinding) and needs a random per-session token
+  on every API call, so other web pages open in your browser can't use it.
+- **Why not a Bambu Studio plugin:** Bambu Studio has no plugin API. It offers three hooks: its command line
+  (`--slice … --export-3mf`), opening `.gcode.3mf` files for printing, and post-processing scripts (the
+  `post_process` process setting, run after every slice with the G-code path appended). anyplanar uses
+  all three.
+- **API:** `GET /api/status`, `POST /api/jobs` (raw file body, `X-Filename`), `POST /api/samples/<id>`,
+  `POST /api/jobs/<id>/analyze|options|make|prepare|import|open|reveal`, `GET /api/jobs/<id>`,
+  `/preview`, `/toolpaths`, `/download/warped|result`, `GET /api/tasks/<id>` (progress of long steps),
+  `GET|POST /api/settings`, `POST /api/import` (sliced file → matching job), `POST /api/heartbeat`.
+- **Speed:** finishing a sliced file takes 2–5 s for the sample parts. The safety check evaluates the
+  nozzle cone only at the cells the nozzle visits, and filters body boxes on a crop, skipping any box
+  that sits above everything printed so far. Unwarp and edge polishing sample the layer field once for
+  the whole program instead of once per move.
+
+## What has and hasn't been verified
+
+| | status |
+|---|---|
+| analyse → prepare → slice → finish → safety check, through the app and its API | **tested** (`tests/test_app.py`, Playwright walk-through), with **PrusaSlicer** standing in for Bambu Studio (`ANYPLANAR_ALLOW_PRUSA=1`), since Bambu Studio can't be installed in the build environment |
+| PyInstaller build starts, serves the page, analyses a sample, hook passes unrelated G-code through | **tested** on Linux; Windows/macOS run the same smoke test in CI (`packaging/smoke_test.py`) |
+| Bambu Studio command-line slice (flags, `--curr_bed_type`, `result.json` errors, placement with `--arrange 0`) | written from Bambu Studio's source, **not yet run against a real install** |
+| editable project 3MF + `post_process` hook inside Bambu Studio | written from Bambu Studio's source, **not yet run** (marked beta in the app) |
+| native window (pywebview) and file dialogs on Windows/macOS | **not yet run**; the browser fallback is what was tested |
+| an actual print | **not yet**: follow [07-validation-plan.md](07-validation-plan.md) for the first prints |

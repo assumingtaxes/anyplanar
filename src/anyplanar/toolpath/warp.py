@@ -104,19 +104,55 @@ def unwarp_moves(m: Move, field, max_seg: float, scale_e: bool = True) -> list[M
     return out
 
 
+def subdivide(moves: list[Move], max_seg: float):
+    """Split every move into ``n = ceil(xy_length / max_seg)`` equal pieces, all at once.
+
+    Returns ``n`` (pieces per move), the piece end points ``P`` (``n + 1`` rows per move,
+    concatenated) and ``first``, the row in ``P`` where each move's points start."""
+    a = np.array([(m.x0, m.y0, m.z0, m.x1, m.y1, m.z1) for m in moves], float).reshape(-1, 6)
+    if max_seg > 0:
+        n = np.maximum(1, np.ceil(np.hypot(a[:, 3] - a[:, 0], a[:, 4] - a[:, 1]) / max_seg)).astype(int)
+    else:
+        n = np.ones(len(a), int)
+    owner = np.repeat(np.arange(len(a)), n + 1)
+    first = np.cumsum(n + 1) - (n + 1)
+    t = (np.arange(owner.size) - first[owner]) / n[owner]
+    P = a[owner, :3] + (a[owner, 3:] - a[owner, :3]) * t[:, None]
+    return n, P, first
+
+
 def unwarp_gcode(lines: list[Line], field, max_seg: float = 0.5, only_layers_after: int = 0) -> list[Line]:
-    """Return a new program with every move (after ``only_layers_after``) mapped to real space."""
+    """Return a new program with every move (after ``only_layers_after``) mapped to real space.
+
+    Same result as calling :func:`unwarp_moves` on each move, but the field is sampled once for
+    the whole program (per-move sampling dominated the run time)."""
+    sel = [i for i, ln in enumerate(lines)
+           if ln.move is not None and ln.move.layer >= only_layers_after
+           and max(ln.move.z0, ln.move.z1) > field.z_base]  # planar core stays untouched
+    if not sel:
+        return list(lines)
+    moves = [lines[i].move for i in sel]
+    n, P, first = subdivide(moves, max_seg)
+    zr = field.to_real(P[:, 0], P[:, 1], P[:, 2])
+    piece_owner = np.repeat(np.arange(len(moves)), n)
+    k0 = first[piece_owner] + (np.arange(piece_owner.size) - (np.cumsum(n) - n)[piece_owner])
+    mid = 0.5 * (P[k0] + P[k0 + 1])
+    e = np.array([m.e for m in moves], float)
+    J = np.where(e[piece_owner] > 0, field.jacobian(mid[:, 0], mid[:, 1], mid[:, 2]), 1.0)
+    pe = (e[piece_owner] / n[piece_owner] * J).tolist()
+    X, Y, Zr = P[:, 0].tolist(), P[:, 1].tolist(), zr.tolist()
     out: list[Line] = []
-    for ln in lines:
-        m = ln.move
-        if m is None or m.layer < only_layers_after:
+    j = 0  # index into sel / moves
+    piece = 0
+    for i, ln in enumerate(lines):
+        if j >= len(sel) or i != sel[j]:
             out.append(ln)
             continue
-        # moves that stay entirely below the warped band are untouched (planar core)
-        if max(m.z0, m.z1) <= field.z_base:
-            out.append(ln)
-            continue
-        subs = unwarp_moves(m, field, max_seg)
-        for i, s in enumerate(subs):
-            out.append(Line(ln.raw if i == 0 else "", s, modified=True))
+        m, f = moves[j], int(first[j])
+        for k in range(int(n[j])):
+            a, b = f + k, f + k + 1
+            s = replace(m, x0=X[a], y0=Y[a], z0=Zr[a], x1=X[b], y1=Y[b], z1=Zr[b], e=pe[piece])
+            out.append(Line(ln.raw if k == 0 else "", s, modified=True))
+            piece += 1
+        j += 1
     return out

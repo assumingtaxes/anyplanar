@@ -215,16 +215,23 @@ _RELS = (
 )
 
 
-def save_3mf(path: str | Path, meshes: Mesh | list[Mesh], transforms: list[np.ndarray] | None = None) -> None:
-    """Write a plain core-spec 3MF (like a CAD export). Used for test fixtures."""
+def save_3mf(path: str | Path, meshes: Mesh | list[Mesh], transforms: list[np.ndarray] | None = None,
+             metadata: dict | None = None, extra_files: dict | None = None) -> None:
+    """Write a core-spec 3MF (like a CAD export). ``metadata`` adds model-level <metadata>
+    entries (e.g. the ``Application`` tag Bambu Studio uses to recognise its projects) and
+    ``extra_files`` adds archive members (e.g. ``Metadata/project_settings.config``)."""
+    from xml.sax.saxutils import escape, quoteattr
     if isinstance(meshes, Mesh):
         meshes = [meshes]
     transforms = transforms or [np.eye(4)] * len(meshes)
     out = io.StringIO()
     out.write('<?xml version="1.0" encoding="UTF-8"?>\n')
-    out.write(f'<model unit="millimeter" xml:lang="en-US" xmlns="{CORE_NS}">\n<resources>\n')
+    out.write(f'<model unit="millimeter" xml:lang="en-US" xmlns="{CORE_NS}">\n')
+    for k, v in (metadata or {}).items():
+        out.write(f'<metadata name={quoteattr(str(k))}>{escape(str(v))}</metadata>\n')
+    out.write("<resources>\n")
     for i, m in enumerate(meshes, start=1):
-        out.write(f'<object id="{i}" type="model" name="{m.name or f"object_{i}"}"><mesh><vertices>\n')
+        out.write(f'<object id="{i}" type="model" name={quoteattr(m.name or f"object_{i}")}><mesh><vertices>\n')
         out.writelines(f'<vertex x="{x:.6f}" y="{y:.6f}" z="{z:.6f}"/>\n' for x, y, z in m.vertices)
         out.write("</vertices><triangles>\n")
         out.writelines(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>\n' for a, b, c in m.faces)
@@ -237,4 +244,6 @@ def save_3mf(path: str | Path, meshes: Mesh | list[Mesh], transforms: list[np.nd
         zf.writestr("[Content_Types].xml", _CONTENT_TYPES)
         zf.writestr("_rels/.rels", _RELS)
         zf.writestr("3D/3dmodel.model", out.getvalue())
+        for name, data in (extra_files or {}).items():
+            zf.writestr(name, data)
 

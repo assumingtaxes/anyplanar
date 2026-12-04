@@ -1,0 +1,59 @@
+import math
+
+from anyplanar.io import gcode as G
+
+SAMPLE = """; HEADER_BLOCK_START
+; HEADER_BLOCK_END
+G90
+M83
+G1 X10 Y10 Z0.2 F12000
+; CHANGE_LAYER
+; Z_HEIGHT: 0.2
+; LAYER_HEIGHT: 0.2
+; FEATURE: Outer wall
+G1 X20 Y10 E0.5 F3000
+G1 X20 Y20 E0.5
+; FEATURE: Top surface
+G2 X30 Y20 I5 J0 E0.8
+M73 P50 R1
+"""
+
+
+def test_parse_features_layers_and_relative_e():
+    lines = G.parse(SAMPLE)
+    mv = list(G.moves(lines))
+    assert mv[0].e == 0 and mv[0].layer == -1
+    assert mv[1].feature == "Outer wall" and mv[1].layer == 0 and mv[1].layer_z == 0.2
+    assert mv[1].e == 0.5 and mv[1].f == 3000
+    arc = [m for m in mv if m.feature == "Top surface"]
+    assert len(arc) > 5  # linearised
+    assert math.isclose(sum(m.e for m in arc), 0.8, rel_tol=1e-9)
+    assert math.isclose(sum(m.xy_length for m in arc), math.pi * 5, rel_tol=1e-3)
+    assert abs(arc[-1].x1 - 30) < 1e-9 and abs(arc[-1].y1 - 20) < 1e-9
+
+
+def test_emit_unmodified_is_identity():
+    src = SAMPLE.replace("G2 X30 Y20 I5 J0 E0.8\n", "")
+    assert G.emit(G.parse(src)) == src
+
+
+def test_absolute_e_renumbering():
+    src = "G90\nM82\nG92 E0\nG1 X0 Y0 Z0.2 F600\nG1 X10 E1\nG1 X20 E2\nG1 X30 E3\n"
+    lines = G.parse(src)
+    out = []
+    for ln in lines:
+        if ln.move is not None and ln.move.e > 0 and ln.move.x1 == 10:
+            for s in G.split_move(ln.move, 2.5):
+                out.append(G.Line("", s, modified=True))
+        else:
+            out.append(ln)
+    text = G.emit(out)
+    # total extrusion preserved and absolute E still ends at 3
+    assert text.strip().splitlines()[-1].endswith("E3")
+    re = G.parse(text)
+    assert math.isclose(sum(m.e for m in G.moves(re)), 3.0, rel_tol=1e-9)
+
+
+def test_feed_formatting():
+    assert G._fmt(3000, 0) == "3000"
+    assert G._fmt(0.05, 5) == "0.05"

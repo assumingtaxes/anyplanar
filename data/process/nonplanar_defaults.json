@@ -1,0 +1,27 @@
+{
+  "_doc": "Default anyplanar parameters for P1S 0.4 / PLA. Every value is a starting point for the calibration prints in docs/07-validation-plan.md.",
+  "nominal_layer_height_mm": 0.2,
+  "first_layer_height_mm": 0.2,
+  "min_layer_thickness_mm": 0.08,
+  "max_layer_thickness_mm": 0.28,
+  "_thickness_note": "0.28 = 70% of nozzle diameter; Bambu's 0.28 mm 'Extra Draft' profile shows the hotend handles it. 0.08 is the Bambu 'Extra Fine' floor.",
+  "heightfield_resolution_mm": 0.1,
+  "collision_check_resolution_mm": 0.25,
+  "mesh_refine_max_edge_mm": 1.0,
+  "unwarp_max_segment_mm": 0.5,
+  "arc_linearise_segment_mm": 0.2,
+  "layer_allowance_mm": 0.2,
+  "envelope_smoothing_sigma_mm": 0.0,
+  "zaa": {"enabled": true, "max_offset_fraction_of_layer": 0.5, "min_z_offset_mm": 0.05, "features": ["Outer wall", "Top surface"]},
+  "speeds_mm_s": {"nonplanar_top_surface": 60, "nonplanar_outer_wall": 40, "z_max": 20},
+  "slicer_overrides_for_warped_slice": {
+    "enable_arc_fitting": 0,
+    "_why_arc": "arcs would have to be linearised anyway; G2/G3 cannot be bent",
+    "ironing_type": "no ironing",
+    "top_shell_layers": 4,
+    "wall_loops": 2,
+    "top_surface_pattern": "monotonicline",
+    "z_hop_types": "Normal Lift",
+    "_why_zhop": "slope/spiral lifts are generated in slicer space and get bent; plain vertical lifts stay predictable"
+  }
+}

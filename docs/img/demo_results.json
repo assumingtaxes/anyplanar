@@ -1,0 +1,118 @@
+{
+  "parts": {
+    "dome": {
+      "part": "dome",
+      "tris": 37632,
+      "relief_mm": 5.997848359232694,
+      "max_slope_deg": 22.52621384812305,
+      "clamped_fraction": 0.14404296875,
+      "clamped_max_mm": 1.2367327928330774,
+      "clamped_volume_mm3": 355.09243028797334,
+      "field": {
+        "feasible": true,
+        "z_base": 2.6,
+        "z_top_slicer": 8.6,
+        "band_layers": 30,
+        "target_min": 5.001150114744244,
+        "target_max": 10.981969442600992,
+        "J_min": 0.40019168579070735,
+        "J_max": 1.3969949071001653,
+        "t_min": 0.08003833715814147,
+        "t_max": 0.27939898142003305
+      },
+      "rms_error_planar_mm": 0.08757764150610838,
+      "rms_error_nonplanar_mm": 0.060735988810382946,
+      "seconds": 22.5,
+      "clamped_volume_mm3_bambu_keepout": 1069.1151524186057
+    },
+    "wave": {
+      "part": "wave",
+      "tris": 58560,
+      "relief_mm": 3.993844170297569,
+      "max_slope_deg": 17.411143742782052,
+      "clamped_fraction": 0.0,
+      "clamped_max_mm": 0.0,
+      "clamped_volume_mm3": 0.0,
+      "field": {
+        "feasible": true,
+        "z_base": 1.4000000000000001,
+        "z_top_slicer": 5.4,
+        "band_layers": 20,
+        "target_min": 3.0030779148512154,
+        "target_max": 6.9969220851487846,
+        "J_min": 0.40076947871280383,
+        "J_max": 1.399230521287196,
+        "t_min": 0.08015389574256077,
+        "t_max": 0.2798461042574392
+      },
+      "rms_error_planar_mm": 0.09215615925577633,
+      "rms_error_nonplanar_mm": 0.030170894958736864,
+      "seconds": 18.5,
+      "clamped_volume_mm3_bambu_keepout": 2.584704544437823
+    },
+    "rim": {
+      "part": "rim",
+      "tris": 13520,
+      "relief_mm": 5.94053839937537,
+      "max_slope_deg": 65.42282963359357,
+      "clamped_fraction": 0.2735724074920055,
+      "clamped_max_mm": 0.9847102541266839,
+      "clamped_volume_mm3": 442.7378808695679,
+      "field": {
+        "feasible": false,
+        "z_base": 0.2,
+        "z_top_slicer": 5.6000000000000005,
+        "band_layers": 27,
+        "target_min": 2.0562145245595165,
+        "target_max": 7.841145715220238,
+        "J_min": 0.34374343047398453,
+        "J_max": 1.4150269843000438,
+        "t_min": 0.06874868609479691,
+        "t_max": 0.28300539686000875
+      },
+      "rms_error_planar_mm": 0.09647328196806453,
+      "rms_error_nonplanar_mm": 0.09970610710415627,
+      "seconds": 9.6,
+      "clamped_volume_mm3_bambu_keepout": 739.7360102150775
+    },
+    "slope_steps": {
+      "part": "slope_steps",
+      "tris": 8268,
+      "relief_mm": 9.468913196212064,
+      "max_slope_deg": 30.000000000000323,
+      "clamped_fraction": 0.036139455782312924,
+      "clamped_max_mm": 0.523825458004552,
+      "clamped_volume_mm3": 25.571397153498488,
+      "field": {
+        "feasible": false,
+        "z_base": 0.2,
+        "z_top_slicer": 9.0,
+        "band_layers": 44,
+        "target_min": 2.999999999999999,
+        "target_max": 12.468913196212062,
+        "J_min": 0.318181818181818,
+        "J_max": 1.3941946813877344,
+        "t_min": 0.0636363636363636,
+        "t_max": 0.2788389362775469
+      },
+      "seconds": 1.7,
+      "clamped_volume_mm3_bambu_keepout": 1855.8646703076458
+    }
+  },
+  "rotation_clamped_volume_mm3": {
+    "ramp": {
+      "0": 1267.2683555504195,
+      "30": 867.6143471660253,
+      "60": 0.0,
+      "90": 0.0
+    },
+    "rim": {
+      "0": 442.7378808695679,
+      "30": 423.2203029792946,
+      "60": 424.09191636277114,
+      "90": 442.7378808695679
+    }
+  },
+  "grid_res_mm": 0.25,
+  "layer_h_mm": 0.2
+}

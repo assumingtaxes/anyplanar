@@ -1,0 +1,71 @@
+"""Bambu ``.gcode.3mf`` packaging.
+
+Strategy (docs/02-bambu-p1s.md §E): never build a Bambu package from scratch. Slice a real
+P1S job (OrcaSlicer / Bambu Studio CLI or GUI "Export plate sliced file"), then swap in our
+post-processed ``Metadata/plate_N.gcode`` and its **uppercase** MD5, keeping every other member
+(slice_info.config, project_settings.config, thumbnails, plate_N.json) byte-identical. That
+is the format the printer and Bambu Studio already accept.
+
+What goes stale (harmless for printing, noted for the UI): the time/filament prediction in
+slice_info.config and the header block; we patch ``; max_z_height`` because the end G-code
+template and some firmware paths read it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import zipfile
+from pathlib import Path
+
+GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
+
+
+def list_plates(path: str | Path) -> list[int]:
+    with zipfile.ZipFile(path) as zf:
+        return sorted(int(m.group(1)) for n in zf.namelist() if (m := GCODE_RE.match(n)))
+
+
+def read_plate_gcode(path: str | Path, plate: int = 1) -> str:
+    with zipfile.ZipFile(path) as zf:
+        return zf.read(f"Metadata/plate_{plate}.gcode").decode("utf-8", errors="replace")
+
+
+def md5_upper(data: bytes) -> str:
+    return hashlib.md5(data).hexdigest().upper()
+
+
+def patch_header(gcode: str) -> str:
+    """Update header fields that must match the new toolpaths (currently ``max_z_height``)."""
+    max_z = 0.0
+    for m in re.finditer(r"^G[01]\b[^;\n]*?Z(-?\d+\.?\d*)", gcode, flags=re.MULTILINE):
+        max_z = max(max_z, float(m.group(1)))
+    head, sep, rest = gcode.partition("; HEADER_BLOCK_END")
+    if not sep:
+        return gcode
+    head = re.sub(r"(; max_z_height: )([\d.]+)", lambda m: f"{m.group(1)}{max_z:.2f}", head)
+    return head + sep + rest
+
+
+def write_gcode_3mf(template: str | Path, gcode: str, out: str | Path, plate: int = 1,
+                    patch: bool = True) -> Path:
+    """Copy ``template`` to ``out`` replacing plate ``plate``'s G-code and MD5."""
+    if patch:
+        gcode = patch_header(gcode)
+    data = gcode.encode("utf-8")
+    gname, mname = f"Metadata/plate_{plate}.gcode", f"Metadata/plate_{plate}.gcode.md5"
+    out = Path(out)
+    with zipfile.ZipFile(template) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        names = zin.namelist()
+        if gname not in names:
+            raise KeyError(f"{template} has no {gname}")
+        for info in zin.infolist():
+            if info.filename == gname:
+                zout.writestr(info, data)
+            elif info.filename == mname:
+                zout.writestr(info, md5_upper(data))
+            else:
+                zout.writestr(info, zin.read(info.filename))
+        if mname not in names:
+            zout.writestr(mname, md5_upper(data))
+    return out

@@ -1,0 +1,75 @@
+"""Z anti-aliasing (ZAA) post-pass: sub-layer Z offsets on top-surface / wall extrusions.
+
+Song, Ray, Sokolov & Lefebvre, "Anti-aliasing for fused filament deposition" (CAD 2017) is the
+origin; OrcaSlicer 2.4 ships it natively (``ContourZ.cpp``, by adob). This standalone pass
+exists for the hybrid pipeline: after conformal layers handle the low-slope macro shape, ZAA
+removes the residual sub-layer aliasing on whatever is left (steeper flanks, clamped regions).
+
+Per extrusion point (moves resampled to ``step`` mm):
+    s  = true surface height at (x, y)        (height field of the design or analytic surface)
+    d  = s - z                                (how far the design surface is from the nozzle)
+    only if -h < d < h  (we are in the topmost layer at this XY), apply
+    dz = clamp(d, -h * max_frac, +h * max_frac);   dz = 0 if |dz| < min_dz
+    E *= (h + dz) / h                         (the bead grows/shrinks with the gap below)
+Perimeters are only lowered by default (raising an outer wall next to an already-printed
+lower one is the classic ZAA collision; Orca does the same).
+
+Because |dz| < h, the nozzle never dips below the previous layer: collision-safe by
+construction, apart from the wall-raising case above.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+import numpy as np
+
+from ..geometry.heightfield import HeightField
+from ..io.gcode import Line, Move
+
+DEFAULT_FEATURES = {"Top surface", "Outer wall", "Ironing"}
+WALL_FEATURES = {"Outer wall", "Inner wall"}
+
+
+def zaa_move(m: Move, surface: HeightField, layer_h: float, step: float = 0.2, max_frac: float = 0.5,
+             min_dz: float = 0.02, allow_raise: bool = True) -> list[Move]:
+    n = max(1, int(math.ceil(m.xy_length / step)))
+    t = np.linspace(0, 1, n + 1)
+    xs = m.x0 + (m.x1 - m.x0) * t
+    ys = m.y0 + (m.y1 - m.y0) * t
+    zs = m.z0 + (m.z1 - m.z0) * t
+    s = np.asarray(surface.sample(xs, ys, order=1, fill=np.nan), float)
+    d = s - zs
+    use = np.isfinite(d) & (d > -layer_h) & (d < layer_h)
+    dz = np.clip(np.where(use, d, 0.0), -layer_h * max_frac, layer_h * max_frac)
+    if not allow_raise:
+        dz = np.minimum(dz, 0.0)
+    dz = np.where(np.abs(dz) < min_dz, 0.0, dz)
+    if not np.any(dz):
+        return [m]
+    z_new = zs + dz
+    out = []
+    for k in range(n):
+        scale = (layer_h + 0.5 * (dz[k] + dz[k + 1])) / layer_h
+        out.append(replace(m, x0=xs[k], y0=ys[k], z0=z_new[k], x1=xs[k + 1], y1=ys[k + 1], z1=z_new[k + 1],
+                           e=m.e / n * scale))
+    return out
+
+
+def apply_zaa(lines: list[Line], surface: HeightField, layer_h: float, features=DEFAULT_FEATURES,
+              **kw) -> list[Line]:
+    out: list[Line] = []
+    for ln in lines:
+        m = ln.move
+        if m is None or m.e <= 0 or m.feature not in features:
+            out.append(ln)
+            continue
+        h = m.layer_height if np.isfinite(m.layer_height) else layer_h
+        subs = zaa_move(m, surface, h, allow_raise=m.feature not in WALL_FEATURES, **kw)
+        if len(subs) == 1 and subs[0] is m:
+            out.append(ln)
+            continue
+        for i, s in enumerate(subs):
+            out.append(Line(ln.raw if i == 0 else "", s, modified=True))
+    return out

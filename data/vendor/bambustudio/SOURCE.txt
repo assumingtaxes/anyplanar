@@ -1,0 +1,2 @@
+https://github.com/bambulab/BambuStudio  ref=master
+path: resources/profiles/BBL/

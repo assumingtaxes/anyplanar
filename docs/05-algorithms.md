@@ -1,0 +1,152 @@
+# 05 — Algorithms
+
+Notation: plate coordinates (x, y, z) in mm; slicer space z′; nominal layer height h = 0.2;
+thickness bounds [h_min, h_max] = [0.08, 0.28] (`data/process/nonplanar_defaults.json`); grid resolution r
+(0.25 mm for planning, finer for verification).
+
+## 1. Upper-envelope height field S(x, y) — `geometry/heightfield.py`
+
+For each grid cell centre, S = max z over all triangles covering it (a z-buffer that keeps the *highest*
+fragment). Optionally only upward-facing triangles (n_z > 0) are rasterised, which yields the *top skin* even
+for parts with overhangs/undercuts. NaN = no material in that column.
+
+- Cost: O(Σ triangle bbox cells); vectorised per triangle in NumPy. 60k-triangle parts rasterise in ~1 s at 0.25 mm.
+- Limitation: a 2.5-D field cannot represent several top surfaces stacked in one column (a mushroom). The
+  planned multi-patch field (§5) handles that by working per connected *top patch*, not per column.
+
+## 2. Toolhead clearance and the printable envelope — `geometry/clearance.py`
+
+### 2.1 Clearance map
+
+C(dx, dy) = height of the lowest toolhead point above the nozzle tip at horizontal offset (dx, dy). The P1S
+model = a radial cone profile (tip flat r_f, cone to r = 3.5 mm) ∪ axis-aligned boxes (sock, clip, ducts,
+fan, housing, carriage, gantry) — see `data/toolheads/bambu_p1s_stock.json` and the map in
+[02](02-bambu-p1s.md). A safety margin m is subtracted from every component (C ← C − m, floored at 0 outside
+the tip flat).
+
+### 2.2 Safe nozzle height over printed material (dilation)
+
+With printed height H(q), the nozzle at p is collision-free iff for all q: z_nozzle + C(q − p) ≥ H(q), so
+
+  **Z_safe(p) = max_q [ H(q) − C(q − p) ]**  — a grayscale **dilation** of H by the structuring function −C.
+
+### 2.3 Printable envelope (erosion, iterated)
+
+We want the highest surface T ≤ S that the nozzle can trace while every *other* point of T is already
+printed (worst case: everything else at its final height). With per-layer allowance t (the nozzle prints a
+bead of thickness t on top of what is there, so the material near the nozzle is t lower than T at most):
+
+  T(p) ≤ T(q) + C(q − p) + t   ∀ q  ⇔  **T ≤ erosion(T; C) + t**,  and T ≤ S.
+
+The largest such T is the fixpoint of T ← min(S, erode(T, C) + t), iterated until the max change < tol
+(typically < 10 iterations; it is monotone decreasing and bounded, so it converges). The reflection of C is
+handled by `reflect=True` in the component filter.
+
+### 2.4 Exact fast morphology by decomposition
+
+C is a min over components, each either a **disk** of radius ρ at height h_ρ (cone staircase, quantised
+*down* to the grid → conservative) or an **axis-aligned box** at height h_b. Then
+
+  dilate(H; −C) = max over components k of [ maxfilter_k(H) − h_k ]
+
+and each component filter is cheap: boxes are separable 1-D sliding windows (`_window_1d`, O(N) per axis
+with `scipy.ndimage.maximum_filter1d` on shifted windows); disks ≤ 12 cells use an exact footprint; bigger
+disks are replaced by a conservative union of rectangles (`_disk_as_strips`). Verified against brute-force
+max over all offsets in `tests/test_clearance.py`.
+
+### 2.5 Rotation search
+
+Because the P1S head is anisotropic (ducts in ±X), the clamped volume ∫(S − T) depends on the part's Z
+rotation. `best_rotation` rasterises S for each candidate angle and picks the
+minimum (the caller passes the candidate angles; the demo uses 0/30/60/90°). Result on the 14° ramp: 1267 mm³ clamped at 0°, 868 at 30°, **0 at 60° and 90°**.
+
+## 3. Layer field v0: column ramp — `layers/field.py`
+
+Per column, piecewise-linear map between real z and slicer z′:
+
+```
+z′ = z                                     for z ≤ z_b
+z′ = z_b + (z − z_b)·(Z′ − z_b)/(T − z_b)  for z_b < z ≤ T     (the band: N layers bent to follow T)
+z′ = Z′ + (z − T)                          for z > T           (residual above the envelope)
+```
+
+Jacobian in the band: J = dz/dz′ = (T − z_b)/(Z′ − z_b); real thickness t = J·h.
+
+**Choosing z_b and Z′.** Let D = T_max − T_min across the part and B = Z′ − z_b the band height in slicer
+space. Need J ∈ [j_min, j_max] = [h_min/h, h_max/h] = [0.4, 1.4] for every column:
+
+  J_min = (T_min − z_b)/B ≥ j_min,  J_max = (T_max − z_b)/B ≤ j_max
+
+Write a = T_min − z_b (the band's real depth at the lowest column). Then D + a ≤ j_max·B and a ≥ j_min·B ⇒
+B ≥ D/(j_max − j_min) and a = j_min·B works; equivalently the band must reach down
+**B_needed ≥ D·j_min/(j_max − j_min)** below T_min. For the dome (D ≈ 6 mm): B = 6/(1.0) = 6 mm → 30 layers,
+z_b = 2.6, matching the demo report. Z′ − z_b is set to the geometric mean of the two bounds and rounded to
+whole layers; z_b is snapped down to a layer boundary and never below the first layer. When the part is too
+thin (z_b would go below the first layer) the report says `feasible: false` (rim, slope_steps) — the field is
+still produced but some columns exceed the thickness bounds.
+
+**Properties:** monotone per column (invertible), C⁰ (kinks at z_b and T — acceptable because they are layer
+boundaries in slicer space), identity below z_b so the first layers and the bed adhesion are untouched.
+
+## 4. Warp → slice → unwarp — `toolpath/warp.py`
+
+1. **Refine** the mesh where it will bend (z > z_b) so straight edges stay accurate after warping:
+   red/green conforming subdivision — each pass marks the longest edge of every triangle whose longest edge
+   exceeds `max_edge` (default 1 mm, only near/above z_b); a marked edge is split for *both* triangles that
+   share it, so each triangle ends up with 1, 2 or 3 split edges and is cut in the matching pattern (no
+   T-junctions); repeat until no edge is too long.
+2. **Warp** vertices z → z′. 3MF written in slicer space.
+3. **Slice** with the stock profile + overrides: arc fitting OFF (G2/G3 cannot be unwarped exactly), ironing
+   OFF (would be planar), `top_shell_layers` ≥ 4 so the skin is thick enough after thinning, monotonic top
+   lines, Z hop type "Normal Lift".
+4. **Unwarp** each move: resample to ≤ `max_seg` (0.5 mm), map every point z′ → z, and scale E by J at the
+   segment midpoint (relative E). Moves entirely below z_b are untouched.
+5. **Travel**: v0 relies on the slicer's z-hop (in slicer space, unwarped to real space) — adequate for the
+   test parts; M3 replaces it with `Z_safe` from §2.2 along the travel path (+ clearance margin).
+
+## 5. Layer field v1 (planned, M2): optimised, multi-patch, time-ordered
+
+Goal: replace the closed-form ramp with an optimised field like QuickCurve/CurviSlicer, but constrained by
+the **true directional clearance** instead of a slope proxy.
+
+Unknowns: layer surfaces g_k(x, y) for the K band layers on each top patch P (connected region of S with a
+single top skin), sampled on the grid.
+
+Objective (convex QP):
+  min Σ_k Σ_p w_s·|∇²g_k|² + w_t·(g_K − S)²_{p ∈ P} + w_u·(g_{k+1} − g_k − h)²
+
+Constraints:
+- thickness: h_min ≤ g_{k+1} − g_k ≤ h_max
+- top: g_K ≤ T (envelope from §2.3, already collision-safe for the *final* shape)
+- time-ordered clearance: when printing layer k at p, the material present is
+  H_k(q) = max(g_k(q) for already-printed q, g_{k−1}(q) otherwise) — so for the k-th layer we only need
+  g_k(p) + C(q − p) ≥ g_{k−1}(q) ∀ q (a *linear* constraint per (p, q) pair inside C's support), which is
+  weaker than the all-final assumption in §2.3 and buys back volume on domes.
+- bottom: g_0 = z_b plane.
+
+Solver: OSQP / scipy `HiGHS` on sparse matrices (K ≈ 20–40 layers × 10⁴–10⁵ cells → 10⁶ variables;
+needs coarse-to-fine or per-patch decomposition). Clearance constraints are activated lazily (solve,
+check with the dilation of §2.2, add violated pairs, re-solve) — usually a handful of rounds.
+
+## 6. Flow, feeds and kinematics — `planning/feed.py`
+
+- **Flow:** E_real = E_slicer·J (thickness scales, width constant). Assumes the slicer's bead model
+  (rounded rectangle) holds for t ∈ [0.08, 0.28] — to be checked by the flow coupons ([07](07-validation-plan.md) §3).
+- **Z speed:** each modified move with Δz is capped at F ≤ v_z,max·60·L/|Δz| (v_z,max = 20 mm/s on P1S).
+- **Volumetric:** F ≤ 60·Q_max·L/(E·A_fil), Q_max = 21 mm³/s for Bambu PLA Basic.
+- **Z acceleration** (500 mm/s²): a Z ripple of amplitude A and wavelength λ at speed v needs
+  A·(2πv/λ)² ≤ 500. Planned: per-move curvature check, slow down where violated (M3).
+
+## 7. ZAA on the residual (M2 wiring) — `toolpath/zaa.py`
+
+After unwarp, the remaining error is R = S − T (where the envelope clamped) plus the sub-layer aliasing of
+layers *above* T (shifted-identity region). Run ZAA with the true surface S on `Top surface` + `Outer wall`
+moves of the top layers: dz = clamp(S − z, ±h/2), E ×= (t + dz)/t, walls never raised. Because |dz| < t the
+pass is collision-safe by construction except for raised walls (which are disabled).
+
+## 8. Verification — `sim/`
+
+- **Deposition model:** bead top = nozzle z over a disk of radius w/2 around the path; surface error
+  = deposited top − S. Compare planar vs non-planar RMS. (Toy, but monotone in the quantities we optimise.)
+- **Collision check (M3):** replay the program; maintain H on the grid; at each extrusion/travel point check
+  z_nozzle ≥ Z_safe(p) from the *current* H, then update H with the bead. Any violation blocks emission.

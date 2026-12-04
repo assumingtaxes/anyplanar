@@ -1,0 +1,19 @@
+{
+  "_doc": "Bambu's own simplified collision model for P1S/X1C/P1P (used by Bambu Studio for print-by-object): nothing but the nozzle cone within r = 4 mm below 4.2 mm; the toolhead body (r up to 68 mm) starts 4.2 mm above the tip. Very conservative; useful as a 'can never be wrong' fallback. Same schema as bambu_p1s_stock.json.",
+  "id": "bambu_keepout_cylinder",
+  "calibrated": false,
+  "nozzle": {
+    "tip_flat_radius_mm": 0.3,
+    "cone_mm": [[0.3, 0.0], [4.0, 3.5]]
+  },
+  "boxes": [
+    {"name": "toolhead_body_square_approx_r68", "x": [-68.0, 68.0], "y": [-68.0, 68.0], "z": 4.2}
+  ],
+  "collision_margin_mm": 0.5,
+  "max_relevant_height_mm": 20.0,
+  "sources": {
+    "nozzle_height": "BambuStudio resources/profiles/BBL/machine/Bambu Lab P1S 0.4 nozzle.json: nozzle_height 4.2",
+    "radius": "BambuStudio src/libslic3r/Print.hpp MAX_OUTER_NOZZLE_RADIUS 4; extruder_clearance_max_radius 68 (square approximation of the 68 mm disc is more conservative)",
+    "cone": "ASSUMED: straight cone from the tip flat to r=4 at 3.5 mm"
+  }
+}

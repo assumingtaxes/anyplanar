@@ -1,0 +1,37 @@
+{
+  "_doc": "Toolhead lower boundary for anyplanar.geometry.clearance.ToolheadModel. Nozzle-tip frame, machine axes: +X right, +Y rear (away from the front door), +Z up, mm. A box blocks everything at or above its 'z' within its XY extent. The nozzle is a flat tip plus a radial cone given as (r, height) points.",
+  "id": "bambu_p1s_stock",
+  "calibrated": false,
+  "status": "ESTIMATE - replace with measured values (docs/07-validation-plan.md section 'Toolhead clearance').",
+  "nozzle": {
+    "tip_flat_radius_mm": 0.3,
+    "cone_mm": [[0.3, 0.0], [0.34, 0.05], [2.33, 2.5], [2.81, 3.0], [3.5, 3.5]]
+  },
+  "boxes": [
+    {"name": "silicone_sock",         "x": [-4.5, 4.5],   "y": [-5.2, 4.5],  "z": 4.0},
+    {"name": "ceramic_heater_clip",   "x": [-4.0, 4.0],   "y": [-5.0, 4.0],  "z": 5.0},
+    {"name": "left_duct_outlet",      "x": [-24.0, -10.0], "y": [-13.0, 5.0], "z": 5.0},
+    {"name": "right_duct_outlet",     "x": [10.0, 24.0],  "y": [-13.0, 5.0], "z": 5.0},
+    {"name": "left_duct_outer_wall",  "x": [-30.0, -24.0], "y": [-15.0, 8.0], "z": 8.0},
+    {"name": "right_duct_outer_wall", "x": [24.0, 30.0],  "y": [-15.0, 8.0], "z": 8.0},
+    {"name": "left_duct_riser",       "x": [-35.0, -10.0], "y": [-20.0, 12.0], "z": 14.0},
+    {"name": "right_duct_riser",      "x": [10.0, 35.0],  "y": [-20.0, 12.0], "z": 14.0},
+    {"name": "hotend_fan",            "x": [-14.25, 10.75], "y": [-8.0, 8.0], "z": 15.0},
+    {"name": "front_housing",         "x": [-35.0, 35.0], "y": [-25.0, 0.0], "z": 18.0},
+    {"name": "carriage",              "x": [-35.0, 35.0], "y": [8.0, 33.0],  "z": 24.0},
+    {"name": "x_gantry",              "x": [-500.0, 500.0], "y": [-33.0, 33.0], "z": 34.0}
+  ],
+  "collision_margin_mm": 0.5,
+  "max_relevant_height_mm": 20.0,
+  "sources": {
+    "geometry": "Dimensions follow the photo/CAD-derived P1S head envelope in PancakeSlicer (github.com/ZimengXiong/PancakeSlicer, engine/resources/nonplanar/heads/bambu-p1s.json, AGPL-3.0, marked calibrated=false; it cites a community hotend STEP replica on Printables 533213 and Bambu wiki photos). Simplified here to the parts that matter below 20 mm.",
+    "nozzle_height_crosscheck": "Bambu Studio P1S profile nozzle_height = 4.2 mm; sock bottom at 4.0 is the lower bound.",
+    "gantry": "Bambu Studio extruder_clearance_height_to_rod = 34 mm."
+  },
+  "implications": {
+    "flat_drag_slope_limit_deg_at_0.2mm_layers": 33.7,
+    "along_X_rises": "duct outlets 5 mm above the tip from |x| = 10..24 mm -> a rise reaching under a duct must stay below ~4.5 mm (with margin) => long gentle slopes along X are limited to roughly atan(4.5/24) ~ 10.6 deg over the duct span",
+    "along_Y_rises": "nothing below 18 mm between |x| < 10 and the sock in front/behind the nozzle (except the hotend fan at 15 mm) => rises along Y are limited mainly by the sock (4 mm within ~5 mm) and the nozzle cone",
+    "community_check": "fich-l/OrcaSlicer-Nonplanar v0.1 reports community-verified prints on P1S at 12 deg / 5 mm with a more conservative radial model."
+  }
+}

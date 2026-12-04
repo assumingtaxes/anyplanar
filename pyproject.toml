@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anyplanar"
+version = "0.0.1"
+description = "Turn any 3MF model into non-planar (curved-layer / Z-anti-aliased) G-code for Bambu Lab printers."
+readme = "README.md"
+requires-python = ">=3.10"
+
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "shapely>=2.0",
+]
+
+[project.optional-dependencies]
+mesh = ["trimesh>=4.0"]
+viz = ["matplotlib>=3.8"]
+dev = ["pytest>=8", "trimesh>=4.0", "matplotlib>=3.8"]
+
+[project.scripts]
+anyplanar = "anyplanar.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

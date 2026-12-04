@@ -1,0 +1,58 @@
+{
+  "_doc": "anyplanar normalised machine spec. Numbers from Bambu Studio system profiles (data/vendor/bambustudio/flattened/machine.json, fetched from BambuStudio master Dec 2026) unless marked. 'confidence': vendor = copied from Bambu profile; derived = computed from vendor values; assumed = placeholder until measured on the real printer (see docs/07-validation-plan.md).",
+  "id": "bambu_p1s_0.4",
+  "vendor_profile": "Bambu Lab P1S 0.4 nozzle",
+  "printer_model_id": "C12",
+  "kinematics": "corexy",
+  "gcode_flavor": "marlin (Bambu firmware)",
+  "relative_e_required": true,
+  "bed": {
+    "printable_area_mm": [[0, 0], [256, 0], [256, 256], [0, 256]],
+    "printable_height_mm": 250,
+    "bed_exclude_area_mm": [[0, 0], [18, 0], [18, 28], [0, 28]],
+    "extruder_offset_mm": [0, 2],
+    "_note_offset": "Bambu Studio subtracts extruder_offset from output XY: G-code Y = plate Y - 2 mm. Our post-processing works in G-code coordinates, so only matters when mapping mesh XY -> G-code XY ourselves.",
+    "soft_endstops_disabled_by_start_gcode": true,
+    "_note_endstops": "Start G-code sends 'M221 X0 Y0 Z0' (soft endstops off). anyplanar must bound-check every emitted coordinate itself."
+  },
+  "nozzle": {
+    "diameter_mm": 0.4,
+    "default_line_width_mm": 0.42,
+    "nozzle_height_mm": 4.2,
+    "_note_nozzle_height": "Bambu 'nozzle_height' = height of the nozzle tip below the toolhead body; Bambu's own collision model: within r = 4 mm only the nozzle cone exists (MAX_OUTER_NOZZLE_RADIUS 4).",
+    "confidence": "vendor"
+  },
+  "limits": {
+    "max_speed_mm_s": {"x": 500, "y": 500, "z": 20, "e": 30},
+    "max_accel_mm_s2": {"x": 20000, "y": 20000, "z": 500, "e": 5000, "extruding": 20000, "retracting": 5000, "travel": 9000},
+    "max_jerk_mm_s": {"x": 9, "y": 9, "z": 3, "e": 2.5},
+    "confidence": "vendor",
+    "_derived": {
+      "max_xy_speed_on_slope_mm_s": "v_xy <= v_z_max / tan(slope): 20 deg -> 55, 10 deg -> 113, 5 deg -> 229",
+      "z_oscillation_accel_rule": "for a Z ripple of amplitude A and wavelength L traversed at v: A*(2*pi*v/L)^2 <= 500 mm/s^2"
+    }
+  },
+  "retraction": {"length_mm": 0.8, "speed_mm_s": 30, "z_hop_mm": 0.4, "z_hop_type": "Auto Lift", "wipe_distance_mm": 2, "confidence": "vendor"},
+  "clearance_for_print_by_object": {
+    "extruder_clearance_radius_mm": 57,
+    "extruder_clearance_max_radius_mm": 68,
+    "extruder_clearance_height_to_rod_mm": 34,
+    "extruder_clearance_dist_to_rod_mm": 33,
+    "extruder_clearance_height_to_lid_mm": 90,
+    "confidence": "vendor"
+  },
+  "toolhead_models": {"default": "data/toolheads/bambu_p1s_stock.json", "conservative": "data/toolheads/bambu_keepout_cylinder.json"},
+  "gcode_templates": {
+    "start": "data/gcode/p1s_0.4_start.gcode.tpl",
+    "end": "data/gcode/p1s_0.4_end.gcode.tpl",
+    "layer_change": "data/gcode/p1s_0.4_layer_change.gcode.tpl",
+    "time_lapse": "data/gcode/p1s_0.4_time_lapse.gcode.tpl"
+  },
+  "firmware_notes": [
+    "G2/G3 XY arcs supported (Bambu arc fitting is on by default) - anyplanar linearises arcs before warping; disable arc fitting in the slicer profile for the warped slice to avoid it entirely.",
+    "Helical arcs with Z are used by Bambu itself (G17 + G2 Z.. I.. J.. P1).",
+    "Combined XYZ moves are clamped by firmware to per-axis limits (Z 20 mm/s); anyplanar plans F explicitly (planning/feed.py).",
+    "No M900 in Bambu-sliced P1S G-code: pressure advance comes from the printer's stored flow-dynamics value.",
+    "Third-party LAN control (MQTT/FTPS) needs LAN-only + Developer Mode since P-series firmware 01.08.02.00; otherwise use Bambu Studio 'Send' or SD card."
+  ]
+}

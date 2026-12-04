@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "anyplanar"
-version = "0.0.1"
+version = "0.1.0"
 description = "Turn any 3MF model into non-planar (curved-layer / Z-anti-aliased) G-code for Bambu Lab printers."
 readme = "README.md"
 requires-python = ">=3.10"

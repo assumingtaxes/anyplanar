@@ -1,7 +1,9 @@
 """Make samples smooth with a real Bambu Studio, exactly as the app's "Make it smooth" does:
 analyse -> prepare -> Bambu Studio command-line slice -> finish -> safety check.
 
-    python packaging/bambu_slice_check.py <bambu-studio executable> [model ...]
+    python packaging/bambu_slice_check.py <bambu-studio executable> [model[+iron] ...]
+
+A model ending in "+iron" is made with "Iron the top" on.
 
 Run by the bambu-studio job in .github/workflows/build-app.yml against the latest Bambu Studio
 release. Exits non-zero, printing Bambu Studio's log, if any model fails.
@@ -84,21 +86,23 @@ def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
         return 2
-    exe, models = argv[0], argv[1:] or ["data/models/wave.3mf", "data/models/dome.3mf"]
+    exe, models = argv[0], argv[1:] or ["data/models/wave.3mf", "data/models/dome.3mf", "data/models/ramp.3mf+iron"]
     work = Path(os.environ.get("ANYPLANAR_CHECK_DIR") or tempfile.mkdtemp(prefix="anyplanar-bbs-"))
     os.environ["ANYPLANAR_HOME"] = str(work / "home")
     os.environ["ANYPLANAR_OUTPUT"] = str(work / "out")
 
     from anyplanar import engine
     from anyplanar.integrations import bambu_studio as bs
+    from anyplanar.io import gcode as G
 
     app = bs.SlicerApp("bambu", [exe], exe)
     failed = 0
     for i, m in enumerate(models):
         plate = engine.PLATE_TYPES[i % len(engine.PLATE_TYPES)]
-        print(f"\n=== {m} ({plate})", flush=True)
-        job = engine.Job.create(Path(m))
-        engine.analyze(job, engine.Options(plate_type=plate))
+        path, iron = m.removesuffix("+iron"), m.endswith("+iron")
+        print(f"\n=== {path} ({plate}{', ironing on' if iron else ''})", flush=True)
+        job = engine.Job.create(Path(path))
+        engine.analyze(job, engine.Options(plate_type=plate, iron_top=iron))
         warped = engine.prepare(job)
         t0 = time.time()
         try:
@@ -152,6 +156,16 @@ def main(argv: list[str]) -> int:
             print(f"FAILED: the header's max_z_height should be the part's height, {top:.2f} mm")
         print(f"finished -> {out.name}: safety check ok={res['check']['ok']}, "
               f"print time {res.get('print_time')}, {len(names)} files in the 3MF")
+        if iron:
+            # Bambu Studio irons the squashed model's flat top; bent, it must follow the slope
+            ironed = [ln.move for ln in G.parse(gcode) if ln.move is not None and ln.move.feature == "Ironing"
+                      and ln.move.e > 0 and ln.move.xy_length > 0]
+            z = [mv.z1 for mv in ironed] or [0.0]
+            print(f"ironing: {len(ironed)} printing moves, Z {min(z):.2f} to {max(z):.2f} mm, "
+                  f"{res.get('ironing_lifted_moves')} lifted on slopes")
+            if len(ironed) < 100 or max(z) - min(z) < 0.5 * top or max(z) > top + 0.2:
+                failed += 1
+                print("FAILED: the ironing pass doesn't follow the curved top")
         if not res["check"]["ok"] or "Metadata/plate_1.gcode" not in names:
             failed += 1
             print("FAILED: the finished file is incomplete or didn't pass the safety check")

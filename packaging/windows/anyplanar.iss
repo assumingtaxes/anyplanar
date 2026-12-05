@@ -1,7 +1,7 @@
 ; Inno Setup script: a per-user installer (no admin rights needed) with a Start-menu entry.
 ; Built by .github/workflows/build-app.yml after PyInstaller:  ISCC /DAppVersion=<version> anyplanar.iss (the version comes from src/anyplanar/__init__.py)
 #ifndef AppVersion
-  #define AppVersion "0.1.4"
+  #define AppVersion "0.1.5"
 #endif
 
 [Setup]

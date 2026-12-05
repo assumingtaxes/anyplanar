@@ -12,8 +12,8 @@ layer field, the squashed ("warped") model handed to the slicer, and job.json. S
                or the user slices warped.3mf themselves, or Bambu Studio's post-processing
                hook hands us the G-code
     finish  -> align with the slicer's placement, bend layers back, polish edges (ZAA on what
-               the curved layers could not reach), cap Z-speed / flow, safety check, write
-               <name>_smooth.gcode.3mf
+               the curved layers could not reach), lift ironing on slopes (toolpath.ironing),
+               cap Z-speed / flow, safety check, write <name>_smooth.gcode.3mf
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from .io.threemf import Mesh, save_3mf
 from .layers.field import ColumnRampField, build_column_ramp
 from .planning.feed import limit_program
 from .safety import check_program
-from .toolpath import zaa
+from .toolpath import ironing, zaa
 from .toolpath.warp import refine_mesh, unwarp_gcode, warp_mesh
 
 PLATE_SIZE = (256.0, 256.0)
@@ -80,6 +80,7 @@ class Options:
     plate_type: str = "Textured PEI Plate"
     infill_percent: int = 15
     supports: bool = False
+    iron_top: bool = False  # slow extra pass that smooths the (curved) top, bent like everything else
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "Options":
@@ -542,6 +543,12 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
         lines = zaa.apply_zaa(lines, S, d["nominal_layer_height_mm"], features=POLISH_FEATURES,
                               max_frac=d["zaa"]["max_offset_fraction_of_layer"], min_dz=d["zaa"]["min_z_offset_mm"])
         polished = sum(1 for ln in lines if ln.modified) - before
+    ironing_moves = sum(1 for ln in lines if ironing.is_ironing(ln))
+    ironing_lifted = 0
+    if ironing_moves:
+        progress("finish", 0.6, "Ironing the curved top")
+        lines, ironing_lifted = ironing.lift_ironing(lines, head_model(options.safety).tip_flat_radius,
+                                                     press=d["ironing"]["max_press_mm"])
     progress("finish", 0.65, "Limiting Z speed and flow")
     fil = filament()
     lines = limit_program(lines, vz_max=d["speeds_mm_s"]["z_max"], max_vol_speed=fil["max_volumetric_speed_mm3_s"])
@@ -553,7 +560,8 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
     progress("package", 0.9, "Writing the print file")
     out = G.emit(lines)
     report = {"offset_mm": [round(dx, 2), round(dy, 2)], "polished_moves": polished, "check": chk.as_dict(),
-              "bent_moves": sum(1 for ln in lines if ln.modified)}
+              "bent_moves": sum(1 for ln in lines if ln.modified),
+              "ironing_moves": ironing_moves, "ironing_lifted_moves": ironing_lifted}
     return out, report
 
 

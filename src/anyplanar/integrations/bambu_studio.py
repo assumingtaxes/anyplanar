@@ -143,6 +143,8 @@ def process_overrides(options) -> dict[str, str]:
         o.pop("top_shell_layers", None)
     o["sparse_infill_density"] = f"{int(options.infill_percent)}%"
     o["enable_support"] = "1" if options.supports else "0"
+    if getattr(options, "iron_top", False):
+        o["ironing_type"] = "top"  # every top surface; bending puts the pass on the curved top
     return o
 
 
@@ -221,12 +223,15 @@ def _popen_kwargs() -> dict:
 
 
 def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Path, Path, Path],
-                  plate_type: str) -> tuple[list[str], Path]:
+                  plate_type: str, iron: bool = False) -> tuple[list[str], Path]:
     machine, process, fil = profiles
     if app.kind == "prusa":
         out = outdir / "sliced.gcode"
         ini = paths.data_dir() / "process" / "prusaslicer_p1s_like.ini"
-        return app.cmd + ["--export-gcode", "--load", str(ini), "--output", str(out), str(model)], out
+        # ironing like Bambu Studio's defaults (10 % flow, 0.15 mm apart, 30 mm/s)
+        iron_args = ["--ironing", "--ironing-type", "top", "--ironing-flowrate", "10%",
+                     "--ironing-spacing", "0.15", "--ironing-speed", "30"] if iron else []
+        return app.cmd + ["--export-gcode", "--load", str(ini)] + iron_args + ["--output", str(out), str(model)], out
     out = outdir / "sliced.gcode.3mf"
     # --min-save leaves the (squashed) model out of the 3MF, like Bambu Studio's own "Export plate
     # sliced file". Bambu Studio opens a 3MF without a model straight on Preview with its G-code,
@@ -247,7 +252,8 @@ def slice_model(app: SlicerApp, model: Path, workdir: Path, options, progress=No
         shutil.rmtree(outdir)
     outdir.mkdir(parents=True)
     profiles = write_profiles(workdir / "profiles", options)
-    cmd, out = slice_command(app, model, outdir, profiles, options.plate_type)
+    cmd, out = slice_command(app, model, outdir, profiles, options.plate_type,
+                             iron=getattr(options, "iron_top", False))
     (workdir / "slice_command.txt").write_text(" ".join(shlex.quote(c) for c in cmd))
     log = open(workdir / "slice_log.txt", "w", encoding="utf-8", errors="replace")
     t0 = time.time()

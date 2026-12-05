@@ -246,6 +246,10 @@ function renderReview() {
         <label class="switch"><input type="checkbox" data-opt="polish_edges" ${o.polish_edges ? 'checked' : ''} aria-label="Polish steep edges"><i></i></label>
       </div>
       <div class="opt">
+        <div class="opt-text"><b>Iron the top</b><small>A slow extra pass that makes the curved top even smoother. Adds print time.</small></div>
+        <label class="switch"><input type="checkbox" data-opt="iron_top" ${o.iron_top ? 'checked' : ''} aria-label="Iron the top"><i></i></label>
+      </div>
+      <div class="opt">
         <div class="opt-text"><b>Plate</b></div>
         <select data-opt="plate_type" aria-label="Plate">${plates}</select>
       </div>

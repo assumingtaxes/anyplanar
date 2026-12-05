@@ -96,11 +96,25 @@ boundaries in slicer space), identity below z_b so the first layers and the bed 
    share it, so each triangle ends up with 1, 2 or 3 split edges and is cut in the matching pattern (no
    T-junctions); repeat until no edge is too long.
 2. **Warp** vertices z → z′. 3MF written in slicer space.
-3. **Slice** with the stock profile + overrides: arc fitting OFF (G2/G3 cannot be unwarped exactly), ironing
-   OFF (would be planar), `top_shell_layers` ≥ 4 so the skin is thick enough after thinning, monotonic top
-   lines, Z hop type "Normal Lift".
+3. **Slice** with the stock profile + overrides: arc fitting OFF (G2/G3 cannot be unwarped exactly),
+   `top_shell_layers` ≥ 4 so the skin is thick enough after thinning, monotonic top lines, Z hop type
+   "Normal Lift". Ironing is OFF unless the app's *Iron the top* is on; then it is `top` (every top
+   surface), with Bambu Studio's own ironing settings (10 % flow, lines 0.15 mm apart, 30 mm/s).
 4. **Unwarp** each move: resample to ≤ `max_seg` (0.5 mm), map every point z′ → z, and scale E by J at the
-   segment midpoint (relative E). Moves entirely below z_b are untouched.
+   segment midpoint (relative E). Moves entirely below z_b are untouched. Ironing keeps the slicer's E
+   (J = 1): it only fills the top's fine gaps, which don't get deeper where the layers under it are
+   thicker.
+4b. **Curved ironing** (`toolpath/ironing.py`, only when the slice has ironing): the slicer irons the
+   squashed model's flat top, and unwarping bends that pass onto the curved top like the top layer
+   under it. On a slope the nozzle's flat tip (radius r = 0.3 mm on the P1S) is tilted against the
+   surface: with its centre on the surface, its uphill edge would dig in by r·tan(slope), 0.09 mm at
+   17°, and plough plastic downhill. So each ironing point is raised to the printed heights so far
+   (in program order, on a 0.1 mm grid) dilated by a disc of radius r, minus 0.05 mm
+   (`ironing.max_press_mm`): no part of the flat presses deeper than that. Flat tops are ironed at
+   the top layer's own height as usual; nothing is ever lowered. Measured on the samples (PrusaSlicer
+   stand-in): the ramp's ironing is lifted 0.01 mm typically, at most 0.06 mm; the dome's steeper rim
+   at most 0.13 mm. Ironing presses less on steeper slopes (the downhill side of the flat is up to
+   2r·tan(slope) above the surface), so it helps most on gentle tops.
 5. **Travel**: v0 relies on the slicer's z-hop (in slicer space, unwarped to real space) — adequate for the
    test parts; M3 replaces it with `Z_safe` from §2.2 along the travel path (+ clearance margin).
 

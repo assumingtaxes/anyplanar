@@ -60,6 +60,7 @@ model opened with it (for example dropped on its icon) appears there.
 | Room around the print head | *Careful* (default) keeps 1 mm of extra clearance around the sock, ducts and fan. *Standard* keeps 0.5 mm and reaches a little more. The nozzle cone itself is modelled exactly. |
 | Turn for the best result | tries 12 rotations about Z and keeps the one where the head can follow the most. It keeps your orientation unless another is clearly better. |
 | Polish steep edges | Z anti-aliasing on the areas curved layers can't reach. |
+| Iron the top | off by default. Bambu Studio irons the squashed model's flat top (its own ironing: a slow pass at 10 % flow, lines 0.15 mm apart), and anyplanar bends that pass onto the curved top, so slopes like the ramp come out smoother still. On a slope the pass is lifted just enough that the edge of the nozzle's flat tip doesn't dig in. Adds print time; it helps most on gentle slopes. |
 | Plate | the build plate type (for bed temperature). |
 | More settings → Infill, Supports | passed to Bambu Studio. |
 
@@ -144,6 +145,13 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
   height in the sliced file, so anyplanar bends them with the print (up to the end G-code's opening
   comment, or a lift of more than 1 mm). Left flat, the spiral started half a millimetre inside the
   dome's curved top (`test_bambu_end_of_print_lift_follows_the_curved_top`).
+- **Ironing a curved top:** with *Iron the top* on, Bambu Studio irons the squashed model's flat top
+  like any flat top, and that pass is bent with its layer, so it runs along the curved top. It keeps
+  Bambu Studio's flow instead of being scaled with the layer thickness. On a slope, the flat of the
+  nozzle tip (0.3 mm radius) is tilted against the surface, so each ironing point is raised until no
+  part of the flat presses more than 0.05 mm into what is already printed
+  (`src/anyplanar/toolpath/ironing.py`, [05-algorithms.md](05-algorithms.md) step 4b). The safety
+  check covers the ironing pass like every other bent move.
 - **Speed:** finishing a sliced file takes 2–5 s for the sample parts. The safety check evaluates the
   nozzle cone only at the cells the nozzle visits, and filters body boxes on a crop, skipping any box
   that sits above everything printed so far. Unwarp and edge polishing sample the layer field once for
@@ -156,6 +164,7 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
 | analyse → prepare → slice → finish → safety check, through the app and its API | **tested** (`tests/test_app.py`, Playwright walk-through), with **PrusaSlicer** standing in for Bambu Studio (`ANYPLANAR_ALLOW_PRUSA=1`), since Bambu Studio can't be installed in the build environment |
 | PyInstaller build starts, serves the page, analyses a sample, hook passes unrelated G-code through | **tested** on Linux; Windows/macOS run the same smoke test in CI (`packaging/smoke_test.py`) |
 | Bambu Studio command-line slice (flags, `--curr-bed-type`, `result.json` errors, placement with `--arrange 0`) | first run on Windows (0.1.1) failed: the bed type went in as `--curr_bed_type`, and Bambu Studio only accepts option names with dashes. Fixed in 0.1.2, with every flag checked against Bambu Studio's source in `tests/test_integration.py`. The **bambu-studio** CI job makes the samples smooth through the latest Bambu Studio Linux release on every push (`packaging/bambu_slice_check.py`): with Bambu Studio 2.9.2 both the wave and the dome slice, bend and pass the safety check. 0.1.2's files still held the squashed model, so Bambu Studio on Windows opened them as a project and re-sliced them flat; since 0.1.3 the job also checks that the finished file holds no model (Bambu Studio's condition for opening it on Preview), and that its G-code tells Bambu Studio's viewer to count layers by tag. On Windows, a file without the model opened on Preview with *Print plate* ready, but the viewer stopped responding on about 150,000 layers; the layer-tag fix for that (0.1.4) is not yet confirmed in the Bambu Studio window, and nothing has been printed on a P1S yet |
+| *Iron the top* (curved ironing) | **tested** with PrusaSlicer standing in for Bambu Studio: ramp, dome and wave pass the safety check with ironing on, and on the ramp the ironing follows the whole slope with the slicer's flow (`tests/test_ironing.py`). The **bambu-studio** CI job also makes the ramp with ironing on through the real Bambu Studio and checks that the pass follows the slope. **Not yet printed** |
 | editable project 3MF + `post_process` hook inside Bambu Studio | written from Bambu Studio's source, **not yet run** (marked beta in the app) |
 | native window (pywebview) and file dialogs on Windows/macOS | opened on Windows by a user with 0.1.0, which froze on the next launch; the fix in 0.1.1 is **not yet confirmed on Windows**. The single-instance handover is tested in the browser mode (`tests/test_app.py`) |
 | an actual print | **not yet**: follow [07-validation-plan.md](07-validation-plan.md) for the first prints |

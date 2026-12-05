@@ -122,14 +122,17 @@ def subdivide(moves: list[Move], max_seg: float):
 
 
 def unwarp_gcode(lines: list[Line], field, max_seg: float = 0.5, only_layers_after: int = 0,
-                 plate: tuple[float, float] | None = None) -> list[Line]:
+                 plate: tuple[float, float] | None = None,
+                 keep_flow: frozenset[str] = frozenset({"Ironing"})) -> list[Line]:
     """Return a new program with every move (after ``only_layers_after``) mapped to real space.
 
     Same result as calling :func:`unwarp_moves` on each move, but the field is sampled once for
     the whole program (per-move sampling dominated the run time). With ``plate`` (its X and Y
     size), points off the build plate keep the slicer's height: they are the printer's own manoeuvres (Bambu's timelapse parking at
     X-13, the wiper, the chute), not part of the print. A move the mapping leaves unchanged is kept
-    exactly as the slicer wrote it."""
+    exactly as the slicer wrote it. Moves of a ``keep_flow`` feature keep the slicer's flow instead
+    of scaling it with the layer thickness: ironing only fills the top's fine gaps, which don't
+    get deeper where the layers under it do."""
     sel = [i for i, ln in enumerate(lines)
            if ln.move is not None and ln.move.layer >= only_layers_after
            and max(ln.move.z0, ln.move.z1) > field.z_base]  # planar core stays untouched
@@ -145,7 +148,8 @@ def unwarp_gcode(lines: list[Line], field, max_seg: float = 0.5, only_layers_aft
     k0 = first[piece_owner] + (np.arange(piece_owner.size) - (np.cumsum(n) - n)[piece_owner])
     mid = 0.5 * (P[k0] + P[k0 + 1])
     e = np.array([m.e for m in moves], float)
-    J = np.where(e[piece_owner] > 0, field.jacobian(mid[:, 0], mid[:, 1], mid[:, 2]), 1.0)
+    scale = (e > 0) & np.array([m.feature not in keep_flow for m in moves], bool)
+    J = np.where(scale[piece_owner], field.jacobian(mid[:, 0], mid[:, 1], mid[:, 2]), 1.0)
     J = np.where(off[k0] & off[k0 + 1], 1.0, J)
     changed = np.zeros(len(moves), bool)
     np.logical_or.at(changed, np.repeat(np.arange(len(moves)), n + 1), np.abs(zr - P[:, 2]) > 1e-9)

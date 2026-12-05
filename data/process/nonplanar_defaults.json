@@ -13,11 +13,13 @@
   "layer_allowance_mm": 0.2,
   "envelope_smoothing_sigma_mm": 0.0,
   "zaa": {"enabled": true, "max_offset_fraction_of_layer": 0.5, "min_z_offset_mm": 0.05, "features": ["Outer wall", "Top surface"]},
+  "ironing": {"max_press_mm": 0.05, "_doc": "with 'Iron the top' on, ironing is lifted on slopes so no part of the nozzle's flat tip presses deeper than this into the printed top"},
   "speeds_mm_s": {"nonplanar_top_surface": 60, "nonplanar_outer_wall": 40, "z_max": 20},
   "slicer_overrides_for_warped_slice": {
     "enable_arc_fitting": 0,
     "_why_arc": "arcs would have to be linearised anyway; G2/G3 cannot be bent",
     "ironing_type": "no ironing",
+    "_why_ironing": "off unless 'Iron the top' is on; then 'top', and the pass is bent onto the curved top",
     "top_shell_layers": 4,
     "wall_loops": 2,
     "top_surface_pattern": "monotonicline",

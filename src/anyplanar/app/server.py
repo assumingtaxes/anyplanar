@@ -411,7 +411,7 @@ def api_analyze(h: Handler, jid: str, query):
 
 
 def api_options(h: Handler, jid: str, query):
-    """Options that don't change the analysis (polish, plate, infill, supports) are just saved."""
+    """Options that don't change the analysis (polish, ironing, plate, infill, supports) are just saved."""
     job = engine.Job.open(jid)
     opts = engine.Options.from_dict({**(job.meta.get("options") or {}), **h.body_json()})
     job.meta["options"] = engine.asdict(opts)

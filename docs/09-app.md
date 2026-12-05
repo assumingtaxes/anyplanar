@@ -45,11 +45,8 @@ From source: `pip install -e ".[app]"`, then run `anyplanar-app` (or `python -m 
    with the stock *P1S 0.4 nozzle* and *Bambu PLA Basic* settings, bends the layers back into curves, polishes
    the orange areas, caps Z speed and flow, and runs a full collision check with the P1S print head. The
    result is saved as `<name>_smooth.gcode.3mf` in `Documents/anyplanar`.
-3. **Open in Bambu Studio**, open its **Preview** tab and press **Print plate**. **Don't press Slice
-   again:** that would replace the curved layers with normal flat ones. The **Prepare** tab shows a flat
-   slab: that's the squashed model Bambu Studio sliced, kept in the file. The curves are only in the
-   G-code, which the Preview tab shows. If Bambu Studio offers only **Slice plate** (it has dropped the
-   G-code), copy the file to the printer's microSD card and print it from the printer's screen instead.
+3. **Open in Bambu Studio**: it opens on the **Preview** tab with the curved layers. Press **Print
+   plate**. **Don't press Slice again:** that would replace the curved layers with normal flat ones.
 
 The **Print paths** view shows the bent layers of the finished file; the slider steps through them.
 
@@ -82,6 +79,7 @@ model opened with it (for example dropped on its icon) appears there.
 | message | what to do |
 |---|---|
 | *Bambu Studio not found* | Click it (top right) and choose the Bambu Studio program, or use *Slice it myself*. |
+| *Bambu Studio opens the file on Prepare as a flat slab, and slices it when you click Preview* | Files made by anyplanar 0.1.2 and earlier held the squashed model too, and Bambu Studio opens a 3MF with a model as a project to slice. Don't slice it: update anyplanar and press *Make it smooth* again. Since 0.1.3 Bambu Studio leaves the model out (`--min-save`, as its own *Export plate sliced file* does), and opens the file on Preview, ready for *Print plate*. |
 | *Bambu Studio couldn't slice the model* | The message gives Bambu Studio's reason and its error code. *It didn't accept the options* means your Bambu Studio is newer or older than anyplanar expects: update anyplanar, or use *Slice it myself*. The exact command and Bambu Studio's log are in the job folder (`slice_command.txt`, `slice_log.txt`). 0.1.1 failed here with *code 4294967294* and Bambu Studio's help text, because it spelled the bed-type option wrong; fixed in 0.1.2. |
 | *Safety check failed, so no print file was made* | The finished file would have let the print head touch the part. Nothing was saved. Try *Careful* mode, or tilt the part in your CAD so the curved surface faces up more. |
 | *The sliced part doesn't match the prepared model* | The part was moved, turned or scaled in Bambu Studio, or other parts were on the plate. Slice the squashed model exactly as it came out. |
@@ -156,7 +154,7 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
 |---|---|
 | analyse → prepare → slice → finish → safety check, through the app and its API | **tested** (`tests/test_app.py`, Playwright walk-through), with **PrusaSlicer** standing in for Bambu Studio (`ANYPLANAR_ALLOW_PRUSA=1`), since Bambu Studio can't be installed in the build environment |
 | PyInstaller build starts, serves the page, analyses a sample, hook passes unrelated G-code through | **tested** on Linux; Windows/macOS run the same smoke test in CI (`packaging/smoke_test.py`) |
-| Bambu Studio command-line slice (flags, `--curr-bed-type`, `result.json` errors, placement with `--arrange 0`) | first run on Windows (0.1.1) failed: the bed type went in as `--curr_bed_type`, and Bambu Studio only accepts option names with dashes. Fixed in 0.1.2, with every flag checked against Bambu Studio's source in `tests/test_integration.py`. The **bambu-studio** CI job makes the samples smooth through the latest Bambu Studio Linux release on every push (`packaging/bambu_slice_check.py`): with Bambu Studio 2.9.2 both the wave and the dome slice, bend and pass the safety check. Not yet printed on a P1S |
+| Bambu Studio command-line slice (flags, `--curr-bed-type`, `result.json` errors, placement with `--arrange 0`) | first run on Windows (0.1.1) failed: the bed type went in as `--curr_bed_type`, and Bambu Studio only accepts option names with dashes. Fixed in 0.1.2, with every flag checked against Bambu Studio's source in `tests/test_integration.py`. The **bambu-studio** CI job makes the samples smooth through the latest Bambu Studio Linux release on every push (`packaging/bambu_slice_check.py`): with Bambu Studio 2.9.2 both the wave and the dome slice, bend and pass the safety check. 0.1.2's files still held the squashed model, so Bambu Studio on Windows opened them as a project and re-sliced them flat; since 0.1.3 the job also checks that the finished file holds no model (Bambu Studio's condition for opening it on Preview). Opening a 0.1.3 file in the Bambu Studio window is not yet confirmed, and nothing has been printed on a P1S yet |
 | editable project 3MF + `post_process` hook inside Bambu Studio | written from Bambu Studio's source, **not yet run** (marked beta in the app) |
 | native window (pywebview) and file dialogs on Windows/macOS | opened on Windows by a user with 0.1.0, which froze on the next launch; the fix in 0.1.1 is **not yet confirmed on Windows**. The single-instance handover is tested in the browser mode (`tests/test_app.py`) |
 | an actual print | **not yet**: follow [07-validation-plan.md](07-validation-plan.md) for the first prints |

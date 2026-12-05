@@ -134,7 +134,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
-        with: { path: artifacts, merge-multiple: true }
+        # only the installers: the bambu-studio job's diagnostics are artifacts of this run too
+        with: { path: artifacts, pattern: "anyplanar-*", merge-multiple: true }
       - name: Create the release, or add the files to one made on GitHub
         env:
           GH_TOKEN: ${{ github.token }}

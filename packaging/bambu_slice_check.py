@@ -108,6 +108,15 @@ def main(argv: list[str]) -> int:
         res = job.meta["result"]
         with zipfile.ZipFile(out) as z:
             names = z.namelist()
+            if i == 0:  # what Bambu Studio reads when it opens the file: is the plate marked as sliced?
+                print("files:", ", ".join(f"{n} ({z.getinfo(n).file_size})" for n in names))
+                for n in ("Metadata/model_settings.config", "Metadata/slice_info.config", "[Content_Types].xml",
+                          "_rels/.rels", "Metadata/_rels/model_settings.config.rels"):
+                    if n in names:
+                        text = z.read(n).decode("utf-8", "replace")
+                        print(f"--- {n} ---\n{text[:3000]}")
+                head = z.read("Metadata/plate_1.gcode").decode("utf-8", "replace")[:1500]
+                print(f"--- plate_1.gcode head ---\n{head}")
         print(f"finished -> {out.name}: safety check ok={res['check']['ok']}, "
               f"print time {res.get('print_time')}, {len(names)} files in the 3MF")
         if not res["check"]["ok"] or "Metadata/plate_1.gcode" not in names:

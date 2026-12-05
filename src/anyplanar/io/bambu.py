@@ -53,9 +53,29 @@ def printed_height(gcode: str) -> float:
     return top
 
 
+def layers_by_tag(gcode: str) -> str:
+    """Make Bambu Studio's G-code viewer find layers by the slicer's "; CHANGE_LAYER" tags.
+
+    Its viewer otherwise starts a new layer whenever an extrusion's Z differs from the last one,
+    which in curved layers is nearly every move: about 150,000 "layers" for the wave sample, and
+    Bambu Studio stopped responding while loading them. With ``has_scarf_joint_seam`` set in the
+    G-code's own settings block (also set by Bambu Studio for its sloped scarf seams), its
+    GCodeProcessor counts layers by tag instead. Only Bambu Studio's viewer reads it; the printer
+    ignores comments."""
+    head, sep, rest = gcode.partition("; CONFIG_BLOCK_END")
+    if not sep or "; CONFIG_BLOCK_START" not in head:
+        return gcode
+    head, n = re.subn(r"^; has_scarf_joint_seam = .*$", "; has_scarf_joint_seam = 1", head, flags=re.MULTILINE)
+    if not n:
+        head = head + ("" if head.endswith("\n") else "\n") + "; has_scarf_joint_seam = 1\n"
+    return head + sep + rest
+
+
 def patch_header(gcode: str) -> str:
-    """Update header fields that must match the new toolpaths (currently ``max_z_height``)."""
+    """Update what describes the toolpaths: the header's ``max_z_height`` and, in the settings
+    block, how Bambu Studio's viewer should find the layers (:func:`layers_by_tag`)."""
     max_z = printed_height(gcode)
+    gcode = layers_by_tag(gcode)
     head, sep, rest = gcode.partition("; HEADER_BLOCK_END")
     if not sep:
         return gcode

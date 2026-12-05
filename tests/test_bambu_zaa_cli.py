@@ -61,3 +61,14 @@ def test_header_height_is_the_printed_height_not_the_end_lift():
          "G1 X6 Y6 Z6.97 E.02\nG1 X7 Y6 E.02\nG1 E-.8\nG1 Z7.4\nG1 Z106.96 F600\n")
     assert bambu.printed_height(g) == 6.97
     assert "; max_z_height: 6.97" in bambu.patch_header(g)
+
+
+def test_bambu_viewer_counts_layers_by_tag():
+    # Bambu Studio's viewer makes a layer of every Z change unless has_scarf_joint_seam is set in
+    # the G-code's settings block (GCodeProcessor::apply_config): curved layers froze it
+    block = "; CONFIG_BLOCK_START\n; layer_height = 0.2\n; has_scarf_joint_seam = 0\n; CONFIG_BLOCK_END\n"
+    out = bambu.layers_by_tag("; HEADER_BLOCK_START\n; HEADER_BLOCK_END\n" + block + "G1 X1 Y1 Z0.2\n")
+    assert "; has_scarf_joint_seam = 1\n" in out and "; has_scarf_joint_seam = 0" not in out
+    added = bambu.layers_by_tag("; CONFIG_BLOCK_START\n; layer_height = 0.2\n; CONFIG_BLOCK_END\nG1 Z1\n")
+    assert added == "; CONFIG_BLOCK_START\n; layer_height = 0.2\n; has_scarf_joint_seam = 1\n; CONFIG_BLOCK_END\nG1 Z1\n"
+    assert bambu.layers_by_tag("G1 X1 Y1\n") == "G1 X1 Y1\n"  # no settings block (not Bambu Studio's)

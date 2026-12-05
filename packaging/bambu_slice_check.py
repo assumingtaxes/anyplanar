@@ -65,6 +65,21 @@ def explain_contact(engine, job, sliced, at) -> None:
             else:
                 print(f"{tag} {ln.raw[:110]}")
 
+def viewer_layers(gcode: str) -> int:
+    """Layers Bambu Studio's viewer makes when it splits at every Z change of an extrusion (> 1e-4 mm)."""
+    n, last, z = 0, None, 0.0
+    for ln in gcode.splitlines():
+        c = ln.split(";", 1)[0].split()
+        if not c or c[0] not in ("G0", "G1", "G2", "G3"):
+            continue
+        w = {t[0]: t[1:] for t in c[1:]}
+        if "Z" in w:
+            z = float(w["Z"])
+        if "E" in w and float(w["E"] or 0) > 0 and ("X" in w or "Y" in w) and (last is None or abs(z - last) > 1e-4):
+            n, last = n + 1, z
+    return n
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
@@ -111,14 +126,23 @@ def main(argv: list[str]) -> int:
             # Bambu Studio opens a 3MF on Preview, ready for "Print plate", only if it holds no
             # model (Plater::priv::load_files: model.objects.empty()); otherwise it re-slices.
             objects = sum(z.read(n).count(b"<object ") for n in names if n.endswith(".model"))
-            header = z.read("Metadata/plate_1.gcode")[:4000].decode("utf-8", "replace")
-            height = re.search(r"; max_z_height: ([\d.]+)", header)
+            gcode = z.read("Metadata/plate_1.gcode").decode("utf-8", "replace")
+            height = re.search(r"; max_z_height: ([\d.]+)", gcode[:4000])
+            block = gcode.partition("; CONFIG_BLOCK_END")[0].partition("; CONFIG_BLOCK_START")[2]
+            by_tag = "; has_scarf_joint_seam = 1" in block
+            tags = gcode.count("; CHANGE_LAYER")
             if i == 0:
                 print("files:", ", ".join(f"{n} ({z.getinfo(n).file_size})" for n in names))
                 for n in names:
                     if n.endswith(".model") or n == "Metadata/model_settings.config":
                         print(f"--- {n} ---\n{z.read(n)[:1500].decode('utf-8', 'replace')}")
         print(f"model objects in the 3MF: {objects}; header max_z_height: {height and height.group(1)}")
+        # Bambu Studio's viewer makes a layer of every Z change unless told to use the layer tags
+        print(f"Bambu Studio viewer: layers by tag {by_tag} ({tags} layer tags), "
+              f"{viewer_layers(gcode)} layers if it split at every Z change")
+        if not by_tag or tags < 2:
+            failed += 1
+            print("FAILED: Bambu Studio's viewer would make a layer of every curved move and stop responding")
         if objects:
             failed += 1
             print("FAILED: the finished file still holds the model, so Bambu Studio would re-slice it")

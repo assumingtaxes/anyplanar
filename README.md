@@ -19,8 +19,10 @@ stair-stepping) where the P1S toolhead can physically reach, then hands the job 
    P1S 0.4 / PLA Basic settings, bends the layers into curves, and checks every move against the P1S head.
 3. Press **Open in Bambu Studio**, then **Print plate**, as usual.
 
-Download the app for Windows, macOS or Linux from the **Build app** workflow under Actions (or a release),
-or run it from source with `pip install -e ".[app]"` then `anyplanar-app`. Guide, troubleshooting and
+**Download:** open the [latest release](https://github.com/assumingtaxes/anyplanar/releases/latest) and, under
+**Assets**, pick `anyplanar-setup-windows.exe` (Windows), `anyplanar-macos-apple-silicon.zip` /
+`anyplanar-macos-intel.zip` (Mac) or `anyplanar-linux.tar.gz`. (The "Source code" downloads are for developers.)
+Or run it from source with `pip install -e ".[app]"` then `anyplanar-app`. Guide, troubleshooting and
 how it's built: **[docs/09-app.md](docs/09-app.md)**.
 
 ![planar vs warped layers on a dome](docs/img/cross_section_dome.png)

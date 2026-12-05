@@ -10,9 +10,10 @@ smooth**, and open the result in Bambu Studio to print as usual.
 The app is built for Windows, macOS (Apple silicon and Intel) and Linux by the **Build app** GitHub
 Actions workflow (`.github/workflows/build-app.yml`) on every push that touches the code:
 
-1. On GitHub, open **Actions → Build app**, pick the latest green run, and download the artifact for your
-   computer (you need to be signed in to GitHub). Pushing a tag such as `v0.1.0` also publishes the files
-   as a GitHub release, which anyone can download.
+1. Open the [latest release](https://github.com/assumingtaxes/anyplanar/releases/latest) and download your
+   file from **Assets** (not "Source code", which is for developers). Builds of every push are also under
+   **Actions → Build app** (sign-in needed). Publishing a release, or pushing a tag like `v0.2.0`, builds
+   the files and attaches them to it.
 2. Install it:
    - **Windows:** run `anyplanar-setup-windows.exe`. It installs for your user only (no admin rights) and
      adds anyplanar to the Start menu. The `-portable.zip` runs without installing.

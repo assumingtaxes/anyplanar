@@ -233,7 +233,11 @@ def main(argv: list[str]) -> int:
         # the printer and Bambu Studio's "Print plate" read the filament from these
         got = (ps.get("filament_settings_id") or [None])[0]
         ftype = (ps.get("filament_type") or [None])[0]
-        slot = re.search(r'<filament [^>]*type="([^"]+)"', info)
+        # its own type="…", not another attribute ending in "type" (Bambu Studio 2.9 adds one:
+        # the first run of this check read "Standard" from it)
+        tag = re.search(r"<filament\b[^>]*>", info)
+        slot = re.search(r'\stype="([^"]+)"', tag.group(0)) if tag else None
+        print(f"slice info: {tag and tag.group(0)}")
         print(f"filament: {got} ({ftype}), slice info {slot and slot.group(1)}, "
               f"max volumetric speed {(ps.get('filament_max_volumetric_speed') or [None])[0]}, "
               f"nozzle {(ps.get('nozzle_temperature') or [None])[0]} C")

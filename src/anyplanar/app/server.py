@@ -35,6 +35,7 @@ SAMPLES = {  # file stem -> (label, one-line description)
     "dome": ("Dome", "A rounded cap"),
     "rim": ("Lens rim", "Steep curved band, the hard case"),
     "ramp": ("Ramp", "A long slope that normally shows stair-steps"),
+    "slope_steps": ("Slope steps", "Six ramps from 2° to 30°: how steep curved layers can go"),
 }
 MODEL_EXT = (".3mf", ".stl", ".obj")
 SLICED_EXT = (".gcode", ".gcode.3mf")
@@ -110,6 +111,8 @@ def slicer() -> bs.SlicerApp | None:
 # overall progress bar: each engine step fills its own slice of the bar
 STEP_SPAN = {"analyze": (0.0, 1.0), "plan": (0.0, 0.1), "slice": (0.1, 0.45),
              "finish": (0.45, 1.0), "check": (0.45, 1.0), "package": (0.45, 1.0)}
+# the flat copy is almost all slicing
+FLAT_SPAN = {"plan": (0.0, 0.05), "slice": (0.05, 0.95), "package": (0.95, 1.0)}
 
 
 class Task:
@@ -126,7 +129,7 @@ class Task:
         self.started = time.time()
 
     def progress(self, step: str, frac: float, msg: str) -> None:
-        lo, hi = STEP_SPAN.get(step, (0.0, 1.0))
+        lo, hi = (FLAT_SPAN if self.kind == "flat" else STEP_SPAN).get(step, (0.0, 1.0))
         if self.kind == "import" and step in ("finish", "check", "package"):
             lo = 0.0
         self.step, self.frac, self.message = step, float(frac), msg
@@ -194,6 +197,11 @@ def job_view(job: engine.Job) -> dict:
     if res.get("output"):
         m["result_file"] = Path(res["output"]).name
         m["result_exists"] = Path(res["output"]).exists()
+    flat = m.get("flat") or {}
+    if flat.get("output"):
+        m["flat_file"] = Path(flat["output"]).name
+        # made with the settings the job has now (an older one shows a print it no longer matches)
+        m["flat_current"] = flat.get("key") == engine.flat_key(job)
     return m
 
 
@@ -213,15 +221,29 @@ def recent_jobs(limit: int = 8) -> list[dict]:
     return out
 
 
-def result_path(job: engine.Job) -> Path:
-    res = job.meta.get("result") or {}
-    p = Path(res.get("output", ""))
-    if res.get("output") and p.exists():
+FILE_KINDS = ("result", "flat")  # the smooth print, the flat copy to compare
+
+
+def result_path(job: engine.Job, kind: str = "result") -> Path:
+    """A job's finished file: the smooth print or the flat copy. The one in the output folder, or
+    the job's own copy if that one was moved or deleted."""
+    rec = job.meta.get(kind) or {}
+    p = Path(rec.get("output", ""))
+    if rec.get("output") and p.exists():
         return p
-    for name in ("result.gcode.3mf", "result.gcode"):
-        if (job.dir / name).exists():
-            return job.dir / name
-    raise engine.EngineError("There's no finished file for this model yet.")
+    keep = job.dir if kind == "result" else job.dir / "flat"
+    for name in (f"{kind}.gcode.3mf", f"{kind}.gcode"):
+        if (keep / name).exists():
+            return keep / name
+    raise engine.EngineError("There's no finished file for this model yet." if kind == "result"
+                             else "There's no flat copy of this model yet.")
+
+
+def download_name(job: engine.Job, f: Path, kind: str = "result") -> str:
+    """The file's own name, or for the job's copy the name it had in the output folder."""
+    if f.parent not in (job.dir, job.dir / "flat"):
+        return f.name
+    return f"{job.name}_{'flat' if kind == 'flat' else 'smooth'}{''.join(f.suffixes)}"
 
 
 def read_sliced_text(path: Path) -> str:
@@ -468,6 +490,24 @@ def api_make(h: Handler, jid: str, query):
     h.json(h.app.run("make", jid, fn).as_dict())
 
 
+def api_flat(h: Handler, jid: str, query):
+    """The flat copy to compare: the same model sliced the normal way, in flat layers."""
+    job = engine.Job.open(jid)
+
+    def fn(t: Task):
+        app = slicer()
+        if app is None:
+            raise NoSlicer()
+        t.progress("plan", 0.5, "Placing the model as for the smooth print")
+        model, prepared = engine.flat_model(job)
+        sliced = bs.slice_model(app, model, job.dir / "flat", job.options, t.progress, prepared=prepared, flat=True)
+        t.progress("package", 0.5, "Saving the print file")
+        out = engine.finish_flat(job, sliced, output_dir())
+        return {"output": str(out), "job": job_view(job)}
+
+    h.json(h.app.run("flat", jid, fn).as_dict())
+
+
 def api_prepare(h: Handler, jid: str, query):
     job = engine.Job.open(jid)
 
@@ -531,9 +571,9 @@ def api_download(h: Handler, jid: str, kind: str, query):
         if not f.exists():
             raise engine.EngineError("The squashed model hasn't been made yet.")
         return h.send_file(f, f"{job.name}_for_slicing.3mf")
-    if kind == "result":
-        f = result_path(job)
-        return h.send_file(f, f.name if f.parent != job.dir else f"{job.name}_smooth{''.join(f.suffixes)}")
+    if kind in FILE_KINDS:
+        f = result_path(job, kind)
+        return h.send_file(f, download_name(job, f, kind))
     return h.fail("not found", 404)
 
 
@@ -541,8 +581,8 @@ def api_open(h: Handler, jid: str, query):
     job = engine.Job.open(jid)
     what = h.body_json().get("what", "result")
     app = slicer()
-    if what == "result":
-        f = result_path(job)
+    if what in FILE_KINDS:
+        f = result_path(job, what)
         bs.open_in(app, f)
         return h.json({"opened": str(f), "with": app.label if app else "default app"})
     if what == "project":
@@ -580,7 +620,10 @@ def api_focus(h: Handler, query):
 
 
 def api_reveal(h: Handler, jid: str, query):
-    f = result_path(engine.Job.open(jid))
+    what = h.body_json().get("what", "result")
+    if what not in FILE_KINDS:
+        return h.fail("not found", 404)
+    f = result_path(engine.Job.open(jid), what)
     bs.reveal(f)
     h.json({"revealed": str(f)})
 
@@ -602,6 +645,7 @@ ROUTES = [
     (r"/api/jobs/([\w\-]+)/analyze", "POST", api_analyze),
     (r"/api/jobs/([\w\-]+)/options", "POST", api_options),
     (r"/api/jobs/([\w\-]+)/make", "POST", api_make),
+    (r"/api/jobs/([\w\-]+)/flat", "POST", api_flat),
     (r"/api/jobs/([\w\-]+)/prepare", "POST", api_prepare),
     (r"/api/jobs/([\w\-]+)/import", "POST", api_import_job),
     (r"/api/jobs/([\w\-]+)/download/(\w+)", "GET", api_download),

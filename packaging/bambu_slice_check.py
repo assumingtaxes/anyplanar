@@ -6,6 +6,7 @@ analyse -> prepare -> Bambu Studio command-line slice -> finish -> safety check.
 "+grip" or "+smooth" after a model makes it with that ironing, "+align" with the top lines down
 the slope (e.g. data/models/ramp.3mf+smooth+align), "+tpu", "+tpuhf" or "+tpu90" in Generic TPU,
 Bambu TPU 95A HF or Bambu TPU 90A instead of PLA Basic (with that filament's starting values).
+"+flat" makes the app's flat copy to compare instead: the same model sliced the normal way.
 
 Run by the bambu-studio job in .github/workflows/build-app.yml against the latest Bambu Studio
 release. Exits non-zero, printing Bambu Studio's log, if any model fails.
@@ -142,6 +143,70 @@ def top_line_travel(job, gcode: str) -> str:
     return f"{100 * up / total:.0f}% printed uphill, {100 * down / total:.0f}% downhill, {total:.0f} mm in all"
 
 
+def check_flat(app, job, fil: dict, work: Path) -> int:
+    """The flat copy to compare, as the app's button makes it: Bambu Studio's own slice of the
+    unsquashed model in flat layers, with the user's choices. Returns the number of failures."""
+    from anyplanar import engine
+    from anyplanar.integrations import bambu_studio as bs
+    from anyplanar.io import gcode as G
+
+    model, prepared = engine.flat_model(job)
+    t0 = time.time()
+    try:
+        sliced = bs.slice_model(app, model, job.dir / "flat", job.options, prepared=prepared, flat=True)
+    except bs.SliceError as e:
+        print(f"FAILED to slice the flat copy: {e}")
+        print("command:", (job.dir / "flat" / "slice_command.txt").read_text())
+        print("--- Bambu Studio log ---")
+        print((job.dir / "flat" / "slice_log.txt").read_text(errors="replace")[-6000:])
+        return 1
+    out = engine.finish_flat(job, sliced, work / "out")
+    objects, gcode, ps = 0, "", {}
+    if not zipfile.is_zipfile(out):  # a plain .gcode (a slicer standing in for Bambu Studio)
+        gcode = out.read_text(encoding="utf-8", errors="replace")
+    else:
+        with zipfile.ZipFile(out) as z:
+            names = z.namelist()
+            objects = sum(z.read(n).count(b"<object ") for n in names if n.endswith(".model"))
+            if "Metadata/plate_1.gcode" in names:
+                gcode = z.read("Metadata/plate_1.gcode").decode("utf-8", "replace")
+            if "Metadata/project_settings.config" in names:
+                ps = json.loads(z.read("Metadata/project_settings.config"))
+    printing = [ln.move for ln in G.parse(gcode) if ln.move is not None and ln.move.e > 0 and ln.move.xy_length > 0]
+    zs = sorted({round(mv.z1, 3) for mv in printing}) or [0.0]
+    length = sum(mv.xy_length for mv in printing) or 1.0
+    sloped = sum(mv.xy_length for mv in printing if abs(mv.z1 - mv.z0) > 1e-4) / length
+    jump = max((abs(mv.z1 - mv.z0) for mv in printing), default=0.0)
+    top = float(job.placed_mesh().bounds[1, 2])
+    got = (ps.get("filament_settings_id") or [None])[0]
+    ftype = (ps.get("filament_type") or [None])[0]
+    print(f"flat copy sliced in {time.time() - t0:.0f} s -> {out.name}: print time {job.meta['flat']['print_time']}, "
+          f"{len(zs)} layers up to {zs[-1]:.2f} mm (the part is {top:.2f} mm tall)")
+    print(f"flat copy: {100 * sloped:.1f}% of the printing moves change Z (largest {jump:.2f} mm), "
+          f"model objects in the 3MF: {objects}, filament {got} ({ftype}), "
+          f"ironing {ps.get('ironing_type')}, top shell layers {ps.get('top_shell_layers')}, "
+          f"infill {ps.get('sparse_infill_density')} {ps.get('sparse_infill_pattern')}, "
+          f"arc fitting {ps.get('enable_arc_fitting')}")
+    fails = 0
+    if not printing or abs(zs[-1] - top) > 0.3:
+        fails += 1
+        print(f"FAILED: the flat copy should be printed to the part's full height, {top:.2f} mm")
+    if jump > 0.25 or sloped > 0.05:  # a scarf seam ramps up to a layer; a bent move would climb more
+        fails += 1
+        print("FAILED: the flat copy should be printed in flat layers")
+    if objects:
+        fails += 1
+        print("FAILED: the flat copy still holds the model, so Bambu Studio would open it unsliced")
+    if ftype != fil["kind"] or got != fil["vendor_profile"]:
+        fails += 1
+        print(f"FAILED: the flat copy should carry {fil['vendor_profile']} ({fil['kind']})")
+    want_iron = "top" if job.options.ironing != "off" else "no ironing"
+    if ps and ps.get("ironing_type") != want_iron:
+        fails += 1
+        print(f"FAILED: the flat copy's ironing should be {want_iron}")
+    return fails
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
@@ -149,7 +214,8 @@ def main(argv: list[str]) -> int:
     exe, models = argv[0], argv[1:] or [
         "data/models/wave.3mf+smooth", "data/models/dome.3mf+smooth", "data/models/ramp.3mf+grip",
         "data/models/ramp.3mf+smooth+align", "data/models/rim.3mf+smooth", "data/models/slope_steps.3mf+grip",
-        "data/models/ramp.3mf+smooth+tpu", "data/models/dome.3mf+tpuhf", "data/models/wave.3mf+smooth+tpu90"]
+        "data/models/ramp.3mf+smooth+tpu", "data/models/dome.3mf+tpuhf", "data/models/wave.3mf+smooth+tpu90",
+        "data/models/ramp.3mf+flat", "data/models/slope_steps.3mf+flat+smooth+tpu"]
     work = Path(os.environ.get("ANYPLANAR_CHECK_DIR") or tempfile.mkdtemp(prefix="anyplanar-bbs-"))
     os.environ["ANYPLANAR_HOME"] = str(work / "home")
     os.environ["ANYPLANAR_OUTPUT"] = str(work / "out")
@@ -167,14 +233,18 @@ def main(argv: list[str]) -> int:
         align = "align" in flags
         fid = next((FILAMENT_FLAGS[f] for f in flags if f in FILAMENT_FLAGS), "bambu_pla_basic")
         fil = engine.filament(fid)
+        flat = "flat" in flags
         print(f"\n=== {path} ({plate}, {fil['label']}, ironing {iron}"
-              f"{', top lines down the slope' if align else ''})", flush=True)
+              f"{', top lines down the slope' if align else ''}{', FLAT COPY to compare' if flat else ''})", flush=True)
         job = engine.Job.create(Path(path))
         opts = engine.filament_option_defaults(fid)
         opts.update(plate_type=plate, ironing=iron, align_top_lines=align, filament=fid)
         engine.analyze(job, engine.Options.from_dict(opts))
         print(f"reach: {job.meta['analysis']['smooth_percent']}% of the curved top smooth "
               f"({job.meta['analysis']['verdict']}), turned {job.meta['analysis']['rotation_deg']:.0f} deg")
+        if flat:
+            failed += check_flat(app, job, fil, work)
+            continue
         warped = engine.prepare(job)
         t0 = time.time()
         try:
@@ -279,7 +349,7 @@ def main(argv: list[str]) -> int:
         if not res["check"]["ok"] or "Metadata/plate_1.gcode" not in names:
             failed += 1
             print("FAILED: the finished file is incomplete or didn't pass the safety check")
-    print(f"\n{len(models) - failed} of {len(models)} models made smooth with Bambu Studio")
+    print(f"\n{len(models)} models made with Bambu Studio, {failed} failures")
     return 1 if failed else 0
 
 

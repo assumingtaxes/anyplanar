@@ -86,12 +86,14 @@ const ICON = {
   folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   save: '<svg viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4"/><path d="M5 19h14"/></svg>',
   wand: '<svg viewBox="0 0 24 24"><path d="m4 20 11-11"/><path d="m14 4 1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/><path d="m19 11 .7 1.3 1.3.7-1.3.7L19 15l-.7-1.3-1.3-.7 1.3-.7z"/></svg>',
+  stairs: '<svg viewBox="0 0 24 24"><path d="M3 20h18"/><path d="M3 20v-3h4v-3h4v-3h4V8h4V4"/></svg>',
 };
 const SAMPLE_ICON = {
   wave: '<svg viewBox="0 0 24 24"><path d="M2 15c3 0 3-5 6-5s3 5 6 5 3-5 6-5"/><path d="M2 20h20"/></svg>',
   dome: '<svg viewBox="0 0 24 24"><path d="M3 19c0-6 4-10 9-10s9 4 9 10"/><path d="M2 19h20"/></svg>',
   rim: '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="9" ry="6"/><ellipse cx="12" cy="12" rx="5" ry="2.8"/></svg>',
   ramp: '<svg viewBox="0 0 24 24"><path d="M3 19h18V8z"/></svg>',
+  slope_steps: '<svg viewBox="0 0 24 24"><path d="M2 19h6v-2z"/><path d="M9 19h6v-5z"/><path d="M16 19h6v-9z"/></svg>',
 };
 
 // ------------------------------------------------------------------------------------------
@@ -451,12 +453,57 @@ function renderDone() {
       ${desktop ? `<button type="button" class="btn" data-action="save-copy">${ICON.save}Save a copy…</button>`
       : `<a class="btn" href="${fileUrl(j.id, 'result')}" download>${ICON.save}Download</a>`}
     </div>
+    <div class="compare" id="compare">${compareHtml()}</div>
     <div class="cta">
       <div class="cta-alt">
         <button type="button" class="link" data-action="back-review">Change settings and make it again</button>
         <button type="button" class="link" data-action="home">Smooth another model</button>
       </div>
     </div>`;
+}
+
+// the flat copy to compare: the same model sliced the usual way, to print next to the smooth one
+function compareHtml({ busy = null, error = null } = {}) {
+  const j = S.job, f = j.flat || {};
+  if (busy) {
+    return `<div class="compare-head">${ICON.stairs}<div><b>Making a flat copy</b><span id="flat-msg">${esc(busy)}</span></div></div>
+      <div class="progress"><i id="flat-bar" style="width:2%"></i></div>`;
+  }
+  if (j.flat_file && j.flat_current && !error) {
+    const desktop = document.body.classList.contains('desktop');
+    const download = desktop ? '' : ` · <a href="${fileUrl(j.id, 'flat')}" download>Download</a>`;
+    return `<div class="compare-head">${ICON.stairs}<div><b>Flat copy to compare</b><span>${esc(j.flat_file)}${f.print_time ? ` · ${esc(f.print_time)}` : ''}${download}</span></div></div>
+      <div class="btn-row">
+        <button type="button" class="btn" data-action="open-flat">${ICON.open}Open</button>
+        <button type="button" class="btn" data-action="reveal-flat">${ICON.folder}Show in folder</button>
+      </div>`;
+  }
+  const what = error ? esc(error)
+    : 'The same model sliced the usual way, in flat layers, with the same filament and settings. Print both to see the stair-steps this one smooths away.';
+  return `<div class="compare-head">${ICON.stairs}<div><b>${error ? 'The flat copy didn’t work' : 'Compare with a normal print'}</b><span>${what}</span></div></div>
+    <button type="button" class="btn" data-action="flat">${error ? 'Try again' : 'Make a flat copy'}</button>`;
+}
+
+async function makeFlat() {
+  if (S.busy) return;
+  S.busy = true;
+  const jobId = S.job.id;
+  const label = S.status.slicer ? S.status.slicer.label.replace(/ \(.*\)$/, '') : 'Bambu Studio';
+  const box = () => (S.job && S.job.id === jobId ? $('#compare') : null);
+  box().innerHTML = compareHtml({ busy: `Slicing in ${label}…` });
+  try {
+    const r = await runTask(api(`/api/jobs/${jobId}/flat`, { method: 'POST' }), (t) => {
+      const bar = $('#flat-bar'), msg = $('#flat-msg');
+      if (bar) bar.style.width = `${Math.max(2, Math.round(t.overall * 100))}%`;
+      if (msg && t.message) msg.textContent = t.message;
+    });
+    S.busy = false;
+    if (S.job && S.job.id === jobId) S.job = { ...S.job, flat: r.job.flat, flat_file: r.job.flat_file, flat_current: r.job.flat_current };
+    if (box()) box().innerHTML = compareHtml();
+  } catch (e) {
+    S.busy = false;
+    if (box()) box().innerHTML = compareHtml({ error: e.message });
+  }
 }
 
 async function loadPaths() {
@@ -580,9 +627,13 @@ async function manualGet() {
 // ------------------------------------------------------------------------------------------
 async function action(name) {
   const j = S.job;
+  if (S.busy && ['make', 'flat', 'home', 'back-review', 'reset-options'].includes(name)) {
+    return toast('anyplanar is still slicing. This takes under a minute.');
+  }
   try {
     switch (name) {
       case 'make': return make();
+      case 'flat': return makeFlat();
       case 'manual': return openManual();
       case 'settings': return openSettings();
       case 'reset-options': {  // back to the defaults for this filament (keeps it, and this model's rotation)
@@ -607,6 +658,11 @@ async function action(name) {
         return toast(`Opened in ${r.with}. Change any settings, then press Slice: anyplanar bends the layers automatically. Don't move, turn or scale the part.`, 12000);
       }
       case 'reveal': return api(`/api/jobs/${j.id}/reveal`, { method: 'POST' });
+      case 'open-flat': {
+        const r = await api(`/api/jobs/${j.id}/open`, { method: 'POST', json: { what: 'flat' } });
+        return toast(`Opening the flat copy in ${r.with}. It's a normal print: press “Print plate”, then compare it with the smooth one.`, 8000);
+      }
+      case 'reveal-flat': return api(`/api/jobs/${j.id}/reveal`, { method: 'POST', json: { what: 'flat' } });
       case 'save-copy': {
         const where = await window.pywebview.api.save_file(j.id, 'result');
         if (where) toast(`Saved to ${where}`);

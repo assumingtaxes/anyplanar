@@ -174,6 +174,7 @@ main { flex: 1; min-height: 0; display: flex; }
   width: 392px; flex: none; overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line);
   padding: 22px 22px 28px; display: flex; flex-direction: column; gap: 18px;
 }
+.panel > * { flex-shrink: 0; }  /* a long panel scrolls; nothing in it gets squeezed */
 .file-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .file-name { font-size: 18px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-size { color: var(--muted); font-size: 13px; white-space: nowrap; }
@@ -263,6 +264,12 @@ details.more .group { margin-top: 14px; }
 .tip b { display: block; margin-bottom: 2px; }
 .btn-row { display: flex; gap: 8px; }
 .btn-row .btn { flex: 1; }
+.compare { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); }
+.compare-head { display: flex; gap: 10px; align-items: flex-start; }
+.compare-head svg { width: 20px; height: 20px; flex: none; margin-top: 1px; color: var(--muted); }
+.compare-head b { display: block; font-size: 14px; }
+.compare-head span { display: block; margin-top: 2px; font-size: 13px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.compare-head a { color: var(--accent-strong); font-weight: 600; }
 
 /* error */
 .oops { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: var(--radius); background: var(--danger-soft); }

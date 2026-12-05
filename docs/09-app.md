@@ -51,6 +51,23 @@ From source: `pip install -e ".[app]"`, then run `anyplanar-app` (or `python -m 
 
 The **Print paths** view shows the bent layers of the finished file; the slider steps through them.
 
+### Comparing with a normal print
+
+To see what anyplanar changes, print the same model the normal way next to the smooth one. Under the
+finished file, **Make a flat copy** has Bambu Studio slice the model as it always would, in flat layers,
+and saves `<name>_flat.gcode.3mf` next to the smooth file. It is a plain Bambu Studio print: the stock
+*P1S 0.4 nozzle* settings with what you chose in anyplanar (filament, plate, infill, supports, a top skin
+as thick as *Top skin*, and Bambu Studio's own top ironing if you picked any ironing). It sits at the
+same spot on the plate, turned the same way. **Open** it in Bambu Studio and press **Print plate**.
+
+The **Ramp** sample shows the difference best: in flat layers its slope climbs 12.5 mm in about 60
+stair-steps of 0.2 mm, and the curved layers follow it without any. **Slope steps** (six ramps, 2° to
+30°) is for finding how steep a slope curved layers still print well: all six are in reach on paper
+(the 30° one only because anyplanar turns the part so the head has room), so print it and look at the
+steepest ones. Its flat copy shows how the steps grow wider as the slope gets shallower.
+
+If you change a setting afterwards, the flat copy no longer matches and the button comes back.
+
 anyplanar runs once at a time: opening it again while it's open brings the open window forward, and a
 model opened with it (for example dropped on its icon) appears there.
 
@@ -209,8 +226,9 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
   `post_process` process setting, run after every slice with the G-code path appended). anyplanar uses
   all three.
 - **API:** `GET /api/status`, `POST /api/jobs` (raw file body, `X-Filename`), `POST /api/samples/<id>`,
-  `POST /api/jobs/<id>/analyze|options|make|prepare|import|open|reveal`, `GET /api/jobs/<id>`,
-  `/preview`, `/toolpaths`, `/download/warped|result`, `GET /api/tasks/<id>` (progress of long steps),
+  `POST /api/jobs/<id>/analyze|options|make|flat|prepare|import|open|reveal` (`open` and `reveal` take
+  `{"what": "result"|"flat"}`), `GET /api/jobs/<id>`,
+  `/preview`, `/toolpaths`, `/download/warped|result|flat`, `GET /api/tasks/<id>` (progress of long steps),
   `GET|POST /api/settings`, `POST /api/import` (sliced file → matching job), `POST /api/heartbeat`,
   `POST /api/focus` (a second launch hands over to the open window).
 - **The native window:** pywebview exposes every public attribute of the `js_api` object to the page and
@@ -259,6 +277,7 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
 | *Iron the top*: Smooth, *Top skin*, *Top lines down the slope* (0.1.6) | **tested** with PrusaSlicer standing in for Bambu Studio (`tests/test_ironing.py`): the ramp's ironing runs within 15° of the fall line, its top gets 29 layers (≥ 1 mm where thinnest), and with *Top lines down the slope* its top lines run along the slope (a wrongly guessed fill direction is measured and sliced again). Through Bambu Studio 2.9.2 (the **bambu-studio** CI job): the ramp gets 29 top layers; with *Top lines down the slope* Bambu Studio sliced the top lines at the predicted angle first time (0 deg from the fall line, printed alternately up and down the slope); Smooth irons the ramp with 99 % of its line length within 15 deg of the fall line (19 min 43 s + 5 min ironing) and the dome with 94 % (29 min 35 s + 22 min); all pass the safety check (the dome only once the slicer's wipe after ironing was raised too). **Printed** (0.1.6, P1S, PLA): the ramp with Smooth "excellent"; the wave with Smooth worse than without ironing, with a petal-shaped pattern, and about 4 × the print time. The petals were the 8 direction patches of straight lines; 0.1.7 irons curved tops with lines that bend with the slope (tested with PrusaSlicer standing in: on the wave all of the ironing within 5° of the fall line against 48 %, plastic per area 0.0197 mm for 0.0200, every point under the tip's flat, ironing time 28 min against 47; the ramp's ironing unchanged). Not yet printed |
 | TPU (0.1.7): Generic TPU, Bambu TPU 95A HF, Bambu TPU 90A | **tested** with PrusaSlicer standing in for Bambu Studio: the ramp and the ring in Generic TPU with Smooth, the dome in 95A HF and the wave in 90A with Smooth all pass the safety check, and no move of the finished files melts faster than the filament allows (within 1 %, the rounding of the written coordinates; before a fix in 0.1.7, edge polish let the ring in Generic TPU reach 3.63 mm³/s against 3.2). Through Bambu Studio 2.9.2 (the **bambu-studio** CI job): the ramp in Generic TPU with Smooth (1 h 5 min + 8 min ironing), the dome in 95A HF (27½ min) and the wave in 90A with Smooth (1 h 34 min + 24 min) pass the safety check, their files carry the TPU's own profile, type and temperature, and their fastest moves melt 3.21, 12.14 and 2.89 mm³/s against 3.2, 12 and 2.8 (90A's flow ratio is 1.029). **Not yet printed** |
 | the ring and slope_steps samples (0.1.7) | **tested** with PrusaSlicer standing in: both with ironing Off, Grip and Smooth pass the safety check (the ring failed it with ironing on up to 0.1.6; see *When something goes wrong*). The ring is mostly out of reach of curved layers (2 %: its crown is steeper than the nozzle's flat can follow), so it tests edge polish and the safety check; slope_steps (all of it curved) tests how steep a slope curved layers follow. Through Bambu Studio 2.9.2: the ring with Smooth (11 min 57 s + 1 min ironing, 2 % in reach) and slope_steps with Grip (20 min 24 s, all in reach) pass the safety check. **Not yet printed** |
+| flat copy to compare (0.1.8) | **tested** with PrusaSlicer standing in (`tests/test_app.py::test_flat_copy_to_compare`): the ramp's flat copy is printed in flat layers to its full height, saved next to the smooth file, and marked out of date once a setting it was sliced with changes. The settings it hands Bambu Studio are the vendor profile plus the user's choices, none of the squashed slice's (`tests/test_integration.py`). The **bambu-studio** CI job slices the ramp (PLA) and slope_steps (TPU, ironing) flat copies through Bambu Studio and checks the layers, the filament, the ironing and that the file holds no model. **Not yet printed** |
 | editable project 3MF + `post_process` hook inside Bambu Studio | written from Bambu Studio's source, **not yet run** (marked beta in the app) |
 | native window (pywebview) and file dialogs on Windows/macOS | opened on Windows by a user with 0.1.0, which froze on the next launch; the fix in 0.1.1 is **not yet confirmed on Windows**. The single-instance handover is tested in the browser mode (`tests/test_app.py`) |
 | an actual print | **not yet**: follow [07-validation-plan.md](07-validation-plan.md) for the first prints |

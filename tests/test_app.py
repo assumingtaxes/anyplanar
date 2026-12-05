@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 
+import numpy as np
 import pytest
 
 from anyplanar import paths
@@ -141,6 +142,31 @@ def test_make_it_smooth_end_to_end(server):
     sliced = next((paths.jobs_dir() / job["id"] / "slice").glob("*.gcode"))
     task = wait(server, call(server, "/api/import", "POST", sliced.read_bytes(), {"X-Filename": "x.gcode"})[1])
     assert task["state"] == "done" and task["job"] == job["id"]
+
+
+@pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
+def test_flat_copy_to_compare(server, tmp_path):
+    """The same model sliced the normal way: flat layers, saved next to the smooth print."""
+    from anyplanar.io import gcode as G
+
+    _, job = call(server, "/api/samples/ramp", "POST")
+    assert wait(server, call(server, f"/api/jobs/{job['id']}/analyze", "POST", {})[1])["state"] == "done"
+    task = wait(server, call(server, f"/api/jobs/{job['id']}/flat", "POST")[1])
+    assert task["state"] == "done", task
+    j = task["result"]["job"]
+    assert j["flat_file"] == "Ramp_flat.gcode" and j["flat_current"] and j["status"] == "analyzed"
+    out = tmp_path / "out" / "Ramp_flat.gcode"
+    moves = [ln.move for ln in G.parse(out.read_text()) if ln.move is not None]
+    printing = [m for m in moves if m.e > 0 and m.xy_length > 0]
+    assert printing and all(abs(m.z1 - m.z0) < 1e-6 for m in printing)  # every layer flat
+    tops = sorted({round(m.z1, 3) for m in printing})
+    assert len(tops) > 40 and max(np.diff(tops)) <= 0.2 + 1e-6
+    code, data = call(server, f"/api/jobs/{job['id']}/download/flat")
+    assert code == 200 and data == out.read_bytes()
+    # once a setting it was sliced with changes, the copy no longer matches
+    code, _ = call(server, f"/api/jobs/{job['id']}/options", "POST", {"infill_percent": 40})
+    assert code == 200
+    assert call(server, f"/api/jobs/{job['id']}")[1]["flat_current"] is False
 
 
 def test_desktop_api_exposes_only_methods():

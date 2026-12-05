@@ -65,14 +65,15 @@ class DesktopApi:
     def save_file(self, job_id: str, kind: str):
         import shutil
 
-        from .server import result_path
+        from .server import download_name, result_path
 
         job = engine.Job.open(job_id)
         if kind == "warped":
             src, name = job.dir / "warped.3mf", f"{job.name}_for_slicing.3mf"
         else:
-            src = result_path(job)
-            name = src.name if src.parent != job.dir else f"{job.name}_smooth{''.join(src.suffixes)}"
+            kind = "flat" if kind == "flat" else "result"
+            src = result_path(job, kind)
+            name = download_name(job, src, kind)
         dest = self._dialog("save", directory=str(output_dir()), save_filename=name)
         if not dest:
             return None

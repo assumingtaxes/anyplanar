@@ -767,6 +767,63 @@ def finish(job: Job, sliced: str | Path, out_dir: Path | None = None, progress: 
     return out
 
 
+# ----------------------------------------------------------------------------------------------
+# flat copy to compare
+# ----------------------------------------------------------------------------------------------
+def flat_model(job: Job) -> tuple[Path, dict]:
+    """The model as it sits on the plate for the smooth print (same turn, same spot), saved for a
+    normal slice in flat layers: the flat copy to compare, so the stair-steps anyplanar smooths
+    away can be seen side by side. Returns the 3MF and the slice's settings: a top skin as thick
+    as the smooth print's (``top_skin_mm`` in flat 0.2 mm layers)."""
+    mesh = job.placed_mesh()
+    mesh.name = job.name
+    folder = job.dir / "flat"
+    folder.mkdir(exist_ok=True)
+    out = folder / "flat.3mf"
+    save_3mf(out, mesh)
+    h = defaults()["nominal_layer_height_mm"]
+    return out, {"top_shell_layers": int(math.ceil(job.options.top_skin_mm / h - 1e-6))}
+
+
+def flat_key(job: Job) -> dict:
+    """What the flat copy depends on: once any of it changes, an older copy no longer matches."""
+    o = job.options
+    return {"filament": o.filament, "plate_type": o.plate_type, "infill_percent": o.infill_percent,
+            "supports": o.supports, "top_skin_mm": o.top_skin_mm, "ironing": o.ironing != "off",
+            "rotation_deg": float(job.meta.get("rotation_deg", 0.0))}
+
+
+def finish_flat(job: Job, sliced: str | Path, out_dir: Path | None = None) -> Path:
+    """Save the flat copy's sliced file next to the smooth one, as the slicer made it (nothing
+    to bend or check: it is the slicer's own print)."""
+    sliced = Path(sliced)
+    is_3mf = sliced.name.lower().endswith(".3mf")
+    if is_3mf:
+        plates = bambu.list_plates(sliced)
+        if not plates:
+            raise EngineError("The slicer saved a file without a sliced plate in it.")
+        text = bambu.read_plate_gcode(sliced, plates[0])
+    else:
+        text = sliced.read_text(encoding="utf-8", errors="replace")
+    out_dir = Path(out_dir or paths.output_dir())
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise EngineError(f"Couldn't save the print file in {out_dir} ({e.strerror or e}). "
+                          "Choose another folder in Settings.") from e
+    suffix = ".gcode.3mf" if is_3mf else ".gcode"
+    out = unique_path(out_dir, f"{job.name}_flat", suffix)
+    shutil.copy2(sliced, out)
+    for old in job.dir.glob("flat/flat.gcode*"):
+        old.unlink()
+    shutil.copy2(out, job.dir / "flat" / f"flat{suffix}")
+    rec = {"output": str(out), "print_time": _print_time(text), "time": time.time(), "key": flat_key(job)}
+    job.meta = Job(job.dir).meta  # what was saved while it sliced (the settings it was sliced with are in the key)
+    job.meta["flat"] = rec
+    job.save()
+    return out
+
+
 def toolpaths(job: Job, max_segments: int = 250_000) -> dict:
     """The bent layers of the finished file, for the 3D view (line segments + layer index)."""
     res = job.dir / "result.gcode.3mf"

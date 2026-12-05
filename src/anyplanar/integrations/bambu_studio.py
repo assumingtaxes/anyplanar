@@ -173,10 +173,31 @@ def process_overrides(options, prepared: dict | None = None) -> dict[str, str]:
     return o
 
 
-def write_profiles(folder: Path, options, prepared: dict | None = None) -> tuple[Path, Path, Path]:
+def flat_overrides(options, prepared: dict | None = None) -> dict[str, str]:
+    """Settings for the flat copy to compare: the same model sliced the normal way, in flat
+    layers. The vendor profile as Bambu Studio has it, changed only where the user chose something
+    in anyplanar: the filament's needs (TPU: gyroid infill), infill, supports, a top skin as
+    thick as theirs (``prepared["top_shell_layers"]``) and the slicer's own ironing if they
+    picked any ironing. None of the squashed slice's settings: nothing gets bent here."""
+    from ..engine import filament
+
+    prepared = prepared or {}
+    o = {k: str(v) for k, v in filament(getattr(options, "filament", None)).get("slicer_overrides", {}).items()
+         if not k.startswith("_")}
+    want = int(prepared.get("top_shell_layers") or 0)
+    if want > vendor_top_shell_layers():
+        o["top_shell_layers"] = str(want)
+    o["sparse_infill_density"] = f"{int(options.infill_percent)}%"
+    o["enable_support"] = "1" if options.supports else "0"
+    o["ironing_type"] = "top" if getattr(options, "ironing", "off") != "off" else "no ironing"
+    return o
+
+
+def write_profiles(folder: Path, options, prepared: dict | None = None,
+                   flat: bool = False) -> tuple[Path, Path, Path]:
     folder.mkdir(parents=True, exist_ok=True)
     machine, process, fil = _vendor("machine"), _vendor("process"), _filament_profile(options)
-    process.update(process_overrides(options, prepared))
+    process.update(flat_overrides(options, prepared) if flat else process_overrides(options, prepared))
     out = []
     for name, data in (("machine", machine), ("process", process), ("filament", fil)):
         p = folder / f"{name}.json"
@@ -322,17 +343,18 @@ def angle_between(a: float, b: float) -> float:
 
 
 def slice_model(app: SlicerApp, model: Path, workdir: Path, options, progress=None,
-                timeout: float = 1800, prepared: dict | None = None) -> Path:
+                timeout: float = 1800, prepared: dict | None = None, flat: bool = False) -> Path:
     """Slice ``model`` in the background and return the sliced file (.gcode.3mf or .gcode).
-    ``prepared``: the job's ``meta["prepared"]`` (top layers, fill direction).
+    ``prepared``: the job's ``meta["prepared"]`` (top layers, fill direction). ``flat``: a
+    normal slice of the unsquashed model, for the flat copy to compare (flat_overrides).
 
     When the top lines should run down the slope (``prepared["top_line_deg"]``), the sliced top
     is measured, and sliced once more with the fill direction corrected if it came out more than
     10 deg off: slicers turn solid fill 90 deg every layer, and their angle conventions differ."""
     prepared = dict(prepared or {})
-    out = _slice_once(app, model, workdir, options, progress, timeout, prepared)
+    out = _slice_once(app, model, workdir, options, progress, timeout, prepared, flat)
     want = prepared.get("top_line_deg")
-    if want is None or prepared.get("infill_direction") is None:
+    if flat or want is None or prepared.get("infill_direction") is None:
         return out
     got = top_line_direction(out)
     log = workdir / "top_lines.txt"
@@ -346,12 +368,12 @@ def slice_model(app: SlicerApp, model: Path, workdir: Path, options, progress=No
     return _slice_once(app, model, workdir, options, progress, timeout, prepared)
 
 
-def _slice_once(app, model, workdir, options, progress, timeout, prepared) -> Path:
+def _slice_once(app, model, workdir, options, progress, timeout, prepared, flat=False) -> Path:
     outdir = workdir / "slice"
     if outdir.exists():
         shutil.rmtree(outdir)
     outdir.mkdir(parents=True)
-    profiles = write_profiles(workdir / "profiles", options, prepared)
+    profiles = write_profiles(workdir / "profiles", options, prepared, flat=flat)
     from ..engine import filament
 
     cmd, out = slice_command(app, model, outdir, profiles, options.plate_type,

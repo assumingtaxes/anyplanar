@@ -8,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
+import numpy as np
+
 from anyplanar import engine, postprocess
+from anyplanar.io.meshio import load_mesh
 from anyplanar.io import gcode as G
 from anyplanar.integrations import bambu_studio as bs
 
@@ -35,6 +38,39 @@ def test_profiles_keep_vendor_settings_and_apply_options(home):
     assert proc["sparse_infill_density"] == "25%" and proc["enable_support"] == "1"
     assert int(proc["top_shell_layers"]) >= 4
     assert json.loads(m.read_text())["name"] and json.loads(f.read_text())["name"]
+
+
+def test_flat_copy_is_a_normal_print_with_the_users_choices(home):
+    """The flat copy to compare: the vendor profile, changed only where the user chose something,
+    never by the settings the squashed slice needs (arc fitting off, plain lifts...)."""
+    vendor = bs._vendor("process")
+    flat = bs.flat_overrides(engine.Options(infill_percent=25, supports=True))
+    assert flat["sparse_infill_density"] == "25%" and flat["enable_support"] == "1"
+    assert flat["ironing_type"] == "no ironing"
+    assert bs.flat_overrides(engine.Options(ironing="smooth"))["ironing_type"] == "top"
+    assert bs.flat_overrides(engine.Options(filament="generic_tpu"))["sparse_infill_pattern"] == "gyroid"
+    # a top as thick as the smooth print's, never fewer layers than the vendor profile has
+    assert "top_shell_layers" not in bs.flat_overrides(engine.Options(), {"top_shell_layers": 2})
+    assert bs.flat_overrides(engine.Options(), {"top_shell_layers": 12})["top_shell_layers"] == "12"
+    _, proc, _ = bs.write_profiles(home / "flat", engine.Options(), flat=True)
+    proc = json.loads(proc.read_text())
+    squashed_only = set(bs.process_overrides(engine.Options())) - set(flat)
+    assert "enable_arc_fitting" in squashed_only
+    for k in squashed_only:
+        assert proc.get(k) == vendor.get(k), k
+
+
+def test_flat_copy_model_sits_where_the_smooth_print_does(home):
+    job = engine.Job.create(Path("data/models/ramp.3mf"))
+    engine.analyze(job, engine.Options(top_skin_mm=1.2))
+    model, settings = engine.flat_model(job)
+    assert settings == {"top_shell_layers": 6}  # 1.2 mm in 0.2 mm layers
+    flat = load_mesh(model.read_bytes(), model.name)
+    placed = job.placed_mesh()
+    assert np.allclose(flat.bounds, placed.bounds, atol=1e-4)
+    key = engine.flat_key(job)
+    job.meta["options"]["infill_percent"] = 40
+    assert engine.flat_key(job) != key  # an older flat copy no longer matches
 
 
 def test_bambu_slice_command(home):

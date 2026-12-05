@@ -45,6 +45,14 @@ from scipy import ndimage
 from ..io.gcode import Line, Move
 
 IRONING_FEATURES = {"Ironing"}
+# Bambu Studio brackets every ironing path with these (GCode.cpp: M1031 S1 before an ironing path,
+# S0 after it), which the P1S's firmware reads; Smooth brackets each of its own paths the same way
+IRONING_ON = "M1031 S1 ;IRONING_EXTRUSIONS_START"
+IRONING_OFF = "M1031 S0 ;IRONING_EXTRUSIONS_END"
+
+
+def _is_marker(ln: Line) -> bool:
+    return ln.move is None and ln.raw.lstrip().upper().startswith("M1031")
 
 
 def is_ironing(ln: Line) -> bool:
@@ -542,8 +550,13 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
 
     out: list[Line] = []
     done = 0
+    # the slicer's ironing brackets (Bambu Studio: just before and after each ironing path) are
+    # all dropped; Smooth writes its own around its paths
+    markers = any(_is_marker(ln) for ln in lines)
     for a, b in runs:
         for ln in lines[done:a]:
+            if markers and _is_marker(ln):
+                continue
             out.append(ln)
             if _prints(ln.move) and not is_ironing(ln):
                 m = ln.move
@@ -551,7 +564,14 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
         slicer = [lines[i].move for i in range(a, b + 1) if _prints(lines[i].move)]
         layer = lines[a].move.layer
         info["slicer_time_s"] += sum(m.length / max(m.f / 60.0, 1.0) for m in slicer)
-        out.extend(ln for ln in lines[a:b + 1] if ln.move is None)  # comments, fan, progress …
+        # comments, fan, progress … (not the ironing brackets: see above)
+        out.extend(ln for ln in lines[a:b + 1] if ln.move is None and not _is_marker(ln))
+        on = [False]
+
+        def bracket(want: bool):
+            if markers and on[0] != want:
+                out.append(Line(IRONING_ON if want else IRONING_OFF))
+                on[0] = want
 
         def need(px, py):
             px, py = np.asarray(px, float), np.asarray(py, float)
@@ -563,6 +583,7 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
                                      layer=layer), modified=True))
 
         def travel(p, q, retract: bool, hop: float = cfg.hop):
+            bracket(False)
             d = math.dist(p[:2], q[:2])
             n = max(2, int(math.ceil(d / 0.5)) + 1)
             tx, ty = np.linspace(p[0], q[0], n), np.linspace(p[1], q[1], n)
@@ -582,6 +603,7 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
 
         def iron(px, py, scale=None):
             """Iron along one line of points; ``scale`` is the local line spacing / cfg.spacing."""
+            bracket(True)
             pz = need(px, py)
             under = hts.at(px, py)
             # how far the slope holds the tip's centre off the top: from 0 (flat) to fully held
@@ -625,6 +647,7 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
                     start = (float(px[0]), float(py[0]), float(need(px[:1], py[:1])[0]))
                     gap = math.dist(pos[:2], start[:2])
                     if prev_k is not None and abs(k - prev_k) <= 1 and gap <= 3 * cfg.spacing:
+                        bracket(True)
                         move(pos, start, e=e_per_mm * gap)  # turn to the next line, still ironing
                         info["time_s"] += gap / cfg.speed
                     else:
@@ -655,12 +678,27 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
         travel(pos, end, retract=math.dist(pos[:2], end[:2]) > 2.0)
         out[-1] = Line("", replace(out[-1].move, f=last.f), modified=True)
         # the slicer's wipe back along its last ironing line, bent onto the slope, would dig the
-        # flat's uphill edge in: raise it as Grip raises its moves
+        # flat's uphill edge in: raise it as Grip raises its moves; likewise what the slicer does
+        # on the spot where it stopped (retract, layer change, lift: often under the next layer's
+        # or feature's name), which would take the nozzle back down onto the slope it just ironed.
+        # The first move anywhere else, a travel (no retraction on the way), ends it, and so does
+        # the slicer's own end of print (not bent: its moves are the slicer's). Bambu Studio wipes
+        # after its layer change, so the wipe can carry the next layer's number.
+        def on_the_spot(ln: Line) -> bool:
+            v = ln.move
+            if v is None:
+                return True
+            if _prints(v) or not ln.modified:
+                return False
+            return v.xy_length == 0 or (is_ironing(ln) and v.e < 0)
+
         done = b + 1
-        while done < len(lines) and (lines[done].move is None
-                                     or (is_ironing(lines[done]) and not _prints(lines[done].move))):
+        while done < len(lines) and on_the_spot(lines[done]):
             ln = lines[done]
             v = ln.move
+            if _is_marker(ln):  # the slicer's closing bracket: the travel above closed Smooth's
+                done += 1
+                continue
             if v is not None:
                 za, zb = need([v.x0, v.x1], [v.y0, v.y1]).tolist()
                 if za > v.z0 + 1e-4 or zb > v.z1 + 1e-4:

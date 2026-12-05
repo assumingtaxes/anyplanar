@@ -216,6 +216,9 @@ function renderReview() {
   if (a.rotation_deg) notes.unshift(`Turned ${Math.round(a.rotation_deg)}° on the plate so the print head has more room. Bambu Studio will show it the same way.`);
   const slicer = S.status.slicer;
   const plates = S.status.plate_types.map((p) => `<option ${p === o.plate_type ? 'selected' : ''}>${esc(p)}</option>`).join('');
+  const fils = S.status.filaments || [];
+  const fil = fils.find((f) => f.id === o.filament) || fils[0];
+  const filOptions = fils.map((f) => `<option value="${esc(f.id)}" ${fil && f.id === fil.id ? 'selected' : ''}>${esc(f.label)}</option>`).join('');
 
   $('#panel').innerHTML = `
     <div class="file-head"><div class="file-name" title="${esc(j.filename)}">${esc(j.name)}</div><div class="file-size">${esc(size)} mm</div></div>
@@ -251,6 +254,10 @@ function renderReview() {
           ${['off', 'grip', 'smooth'].map((m) => `<button type="button" data-ironing="${m}" class="${o.ironing === m ? 'on' : ''}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}
         </div>
       </div>
+      ${fils.length ? `<div class="opt">
+        <div class="opt-text"><b>Filament</b><small>${esc(fil ? fil.help : '')}</small></div>
+        <select data-opt="filament" aria-label="Filament">${filOptions}</select>
+      </div>` : ''}
       <div class="opt">
         <div class="opt-text"><b>Plate</b></div>
         <select data-opt="plate_type" aria-label="Plate">${plates}</select>
@@ -325,7 +332,7 @@ async function onOptionChange(key, value) {
   }
   try {
     S.job = await api(`/api/jobs/${S.job.id}/options`, { method: 'POST', json: { [key]: value } });
-    if (key === 'ironing') {  // its help text and the Smooth settings change with it
+    if (key === 'ironing' || key === 'filament') {  // help texts and settings change with them
       const open = $('#panel details.more')?.open;
       const top = $('#panel').scrollTop;
       renderReview();
@@ -578,9 +585,11 @@ async function action(name) {
       case 'make': return make();
       case 'manual': return openManual();
       case 'settings': return openSettings();
-      case 'reset-options': {  // back to anyplanar's defaults (keeps this model's rotation)
+      case 'reset-options': {  // back to the defaults for this filament (keeps it, and this model's rotation)
         const { rotation_deg, ...d } = S.status.defaults;
-        return analyze(d);
+        const fid = (S.job.options || {}).filament || d.filament;
+        const f = (S.status.filaments || []).find((x) => x.id === fid);
+        return analyze({ ...d, filament: fid, ...(f ? f.defaults : {}) });
       }
       case 'home': S.job = null; S.paths = null; showScreen('start'); refreshStatus().catch(() => {}); return;
       case 'back-review':

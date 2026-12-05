@@ -37,10 +37,32 @@ def test_zaa_follows_surface_within_half_layer():
     lines = apply_zaa(G.parse(src), surf, layer_h=0.2, min_dz=0.0)
     mv = [m for m in G.moves(lines) if m.e > 0]
     assert len(mv) > 50
-    z_end = mv[-1].z1
-    assert abs(z_end - (1.0 + 0.004 * 19)) < 0.005  # follows the surface; border cells are left alone
+    assert abs(mv[-2].z1 - (1.0 + 0.004 * mv[-2].x1)) < 0.005  # follows the surface …
+    assert mv[0].z0 == mv[-1].z1 == 1.0  # … from and back to the slicer's path at the run's ends
     assert all(abs(m.z1 - 1.0) <= 0.1 + 1e-9 for m in mv)
     assert sum(m.e for m in mv) > 1.0  # rising surface -> thicker bead -> more plastic
+
+
+def test_zaa_keeps_the_path_joined_up():
+    # The printer starts every move where the last one ended. Polishing leaves the slicer's path
+    # and comes back to it (after a feed change, before a travel), two polished moves meet even
+    # where a wall (only ever lowered) hands over to a top (raised too), and a deretraction on
+    # the spot isn't lifted (the nozzle would bob up and back down where the line starts).
+    g = Grid(0, 0, 0.1, 200, 20)
+    X, _ = g.centers()
+    surf = HeightField(g, 1.0 + 0.008 * X)
+    src = ("; FEATURE: Top surface\nG1 X1 Y1 Z1.0 F600\nG1 E0.8 F2400\nG1 F600\nG1 X6 Y1 E0.5\n"
+           "G1 X10 Y1 E0.4\n; FEATURE: Outer wall\nG1 X14 Y1 E0.4\n; FEATURE: Top surface\n"
+           "G1 X19 Y1 E0.5\nG1 X19 Y1.5 F600\n")
+    mv = list(G.moves(apply_zaa(G.parse(src), surf, layer_h=0.2, min_dz=0.0)))
+    for a, b in zip(mv, mv[1:]):
+        assert (a.x1, a.y1, a.z1) == (b.x0, b.y0, b.z0)
+    deretract = [m for m in mv if m.e == 0.8]
+    assert len(deretract) == 1 and deretract[0].z0 == deretract[0].z1 == 1.0
+    printed = [m for m in mv if m.e > 0 and m.xy_length > 0]
+    assert printed[0].z0 == printed[-1].z1 == 1.0
+    assert max(m.z1 for m in printed if m.feature == "Top surface") > 1.07
+    assert all(m.z0 == m.z1 == 1.0 for m in printed if m.feature == "Outer wall")  # never raised
 
 
 def test_cli_inspect_and_plan(tmp_path, capsys):

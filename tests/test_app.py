@@ -96,6 +96,32 @@ def test_the_last_settings_carry_over_to_the_next_model(server):
     assert o["ironing"] == "smooth" and o["iron_spacing_mm"] == 0.1 and o["auto_rotate"] is False
 
 
+def test_each_filament_keeps_its_own_ironing_and_infill(server):
+    # a PLA test series and a TPU one: switching filament brings back that filament's settings
+    code, st = call(server, "/api/status")
+    ids = [f["id"] for f in st["filaments"]]
+    assert ids[0] == "bambu_pla_basic" and "generic_tpu" in ids
+    _, a = call(server, "/api/samples/ramp", "POST")
+    assert wait(server, call(server, f"/api/jobs/{a['id']}/analyze", "POST", {})[1])["state"] == "done"
+    call(server, f"/api/jobs/{a['id']}/options", "POST", {"ironing": "smooth", "iron_speed_mm_s": 25})
+    # first time on TPU: its starting values (slower, presses less)
+    _, j = call(server, f"/api/jobs/{a['id']}/options", "POST", {"filament": "generic_tpu"})
+    o = j["options"]
+    assert o["filament"] == "generic_tpu" and o["ironing"] == "off"
+    assert o["iron_speed_mm_s"] == 15 and o["iron_press_mm"] == 0.02
+    _, j = call(server, f"/api/jobs/{a['id']}/options", "POST", {"ironing": "smooth", "infill_percent": 10})
+    # back to PLA: the PLA tweaks; and to TPU again: the TPU ones
+    _, j = call(server, f"/api/jobs/{a['id']}/options", "POST", {"filament": "bambu_pla_basic"})
+    o = j["options"]
+    assert o["ironing"] == "smooth" and o["iron_speed_mm_s"] == 25 and o["infill_percent"] == 15
+    _, j = call(server, f"/api/jobs/{a['id']}/options", "POST", {"filament": "generic_tpu"})
+    o = j["options"]
+    assert o["ironing"] == "smooth" and o["iron_speed_mm_s"] == 15 and o["infill_percent"] == 10
+    # an unknown filament (an old settings file, a typo) falls back to PLA
+    _, j = call(server, f"/api/jobs/{a['id']}/options", "POST", {"filament": "nylon"})
+    assert j["options"]["filament"] == "bambu_pla_basic"
+
+
 def test_rejects_unknown_files(server):
     code, err = call(server, "/api/jobs", "POST", b"hello", {"X-Filename": "notes.txt"})
     assert code == 400 and "3MF" in err["error"]

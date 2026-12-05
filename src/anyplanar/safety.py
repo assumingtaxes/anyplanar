@@ -23,6 +23,7 @@ import numpy as np
 
 from .geometry.clearance import ToolheadModel, _component_filter
 from .io.gcode import Line
+from .toolpath.ironing import IRONING_FEATURES
 
 PLATE = (256.0, 256.0, 250.0)
 
@@ -119,7 +120,8 @@ def check_program(lines: list[Line], head: ToolheadModel, expected_max_z: float,
                   allowance: float = 0.2, near_mm: float = 0.5, tol: float = 0.05,
                   max_slope_deg: float = 35.0, plate=PLATE) -> CheckResult:
     """``allowance``: how far the nozzle *cone* may press into fresh material of the current
-    layer (the same layer allowance the planner uses); the body (sock, ducts …) gets none."""
+    layer (the same layer allowance the planner uses); the body (sock, ducts …) gets none.
+    Ironing moves are checked like any other but not counted as printed material."""
     r = CheckResult()
     cone_c, body_c = replace(head, margin=0.0, cone_margin=0.0).components_split(res)
     cone_table = _offset_table([c for c in cone_c if c[-1] >= near_mm])
@@ -138,7 +140,9 @@ def check_program(lines: list[Line], head: ToolheadModel, expected_max_z: float,
             order.append(m.layer)
             ext[m.layer], mod[m.layer], mod_prints[m.layer] = [], [], []
         row = (m.x0, m.y0, m.z0, m.x1, m.y1, m.z1)
-        if m.e > 0 and m.xy_length > 0:
+        # ironing adds no material to speak of (a tenth of a layer) and, on a slope, rides on
+        # the uphill edge of its flat tip: its height isn't the printed height under it
+        if m.e > 0 and m.xy_length > 0 and m.feature not in IRONING_FEATURES:
             ext[m.layer].append(row)
         # bent = changed by anyplanar; a slicer arc that is only cut into pieces isn't
         if ln.modified and not ln.arc and (m.xy_length > 0 or m.z0 != m.z1):

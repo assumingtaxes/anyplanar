@@ -69,3 +69,23 @@ def test_absolute_e_renumbering():
 def test_feed_formatting():
     assert G._fmt(3000, 0) == "3000"
     assert G._fmt(0.05, 5) == "0.05"
+
+
+def test_rechain_starts_each_rewritten_move_where_the_nozzle_is():
+    from dataclasses import replace
+
+    lines = G.parse("G90\nM83\nG1 X0 Y0 Z1 F600\nG1 X10 Y0 E0.5\nG1 X20 Y0 E0.5\nG1 X30 Y0 E0.5\n")
+    i = [k for k, ln in enumerate(lines) if ln.move is not None and ln.move.e > 0]
+    # a pass lifted the end of the first printed move but left the next one's start below it
+    lines[i[0]] = G.Line("", replace(lines[i[0]].move, z1=1.1), modified=True)
+    lines[i[1]] = G.Line("", replace(lines[i[1]].move, z1=1.1), modified=True)
+    out = G.rechain(lines)
+    assert out[i[1]].move.z0 == 1.1 and out[i[1]].move.length == 10.0  # from where the nozzle is
+    assert out[i[0]] is lines[i[0]] and out[i[2]] is lines[i[2]]
+    assert G.emit(out) == G.emit(lines)  # the program itself doesn't change
+    # after the slicer's own line (or a G92), where the nozzle is is the slicer's to say
+    lines[i[1]] = G.parse("G1 X0 Y0 Z1\nG1 X20 Y0 E0.5\n")[1]
+    lines[i[2]] = G.Line("", replace(lines[i[2]].move, z0=1.0, z1=1.2), modified=True)
+    assert G.rechain(lines)[i[2]].move.z0 == 1.0
+    with_g92 = lines[:i[1]] + [G.Line("G92 X0 Y0")] + [lines[i[2]]]
+    assert G.rechain(with_g92)[-1].move.z0 == 1.0

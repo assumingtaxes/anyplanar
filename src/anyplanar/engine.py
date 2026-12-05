@@ -90,6 +90,8 @@ class Options:
     iron_flow_percent: float = 10.0
     iron_speed_mm_s: float = 20.0
     iron_press_mm: float = 0.05
+    # data/filaments/<id>.json: its Bambu Studio profile, melt-rate limit and starting values
+    filament: str = "bambu_pla_basic"
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "Options":
@@ -100,6 +102,8 @@ class Options:
         o = cls(**known)
         if o.ironing not in IRONING_MODES:
             o.ironing = "off"
+        if o.filament not in filaments():
+            o.filament = cls.filament
         for k, (lo, hi) in OPTION_RANGES.items():
             try:
                 setattr(o, k, float(min(hi, max(lo, float(getattr(o, k))))))
@@ -125,8 +129,32 @@ def defaults() -> dict:
     return json.loads((paths.data_dir() / "process" / "nonplanar_defaults.json").read_text())
 
 
-def filament() -> dict:
-    return json.loads((paths.data_dir() / "filaments" / "bambu_pla_basic.json").read_text())
+FILAMENT_ORDER = ("bambu_pla_basic", "generic_tpu", "bambu_tpu_95a_hf", "bambu_tpu_90a")
+# settings that belong to a filament as much as to the part: switching filament brings back the
+# ones last used with it (or its starting values), so PLA and TPU test series don't mix
+FILAMENT_OPTION_KEYS = ("ironing", "iron_spacing_mm", "iron_flow_percent", "iron_speed_mm_s", "iron_press_mm",
+                        "infill_percent")
+
+
+def filaments() -> dict[str, dict]:
+    """The filaments the app offers, PLA first: id -> spec (data/filaments/<id>.json)."""
+    folder = paths.data_dir() / "filaments"
+    found = {p.stem: json.loads(p.read_text()) for p in folder.glob("*.json")}
+    order = {k: i for i, k in enumerate(FILAMENT_ORDER)}
+    return dict(sorted(found.items(), key=lambda kv: (order.get(kv[0], len(order)), kv[0])))
+
+
+def filament(fid: str | None = None) -> dict:
+    specs = filaments()
+    return specs.get(fid or "bambu_pla_basic") or specs["bambu_pla_basic"]
+
+
+def filament_option_defaults(fid: str) -> dict:
+    """The starting values of FILAMENT_OPTION_KEYS for a filament."""
+    base = asdict(Options())
+    out = {k: base[k] for k in FILAMENT_OPTION_KEYS}
+    out.update({k: v for k, v in filament(fid).get("ironing_defaults", {}).items() if k in FILAMENT_OPTION_KEYS})
+    return out
 
 
 def head_model(safety: str = "careful") -> ToolheadModel:
@@ -579,8 +607,8 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
     if "prepared" not in job.meta:
         raise EngineError("This job hasn't been prepared for slicing yet.")
     d = defaults()
-    fil = filament()
     options = job.options
+    fil = filament(options.filament)
     prep = job.meta["prepared"]
     progress("finish", 0.05, "Reading the sliced file")
     lines = G.parse(text)
@@ -624,13 +652,16 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
         cfg = ironing.SmoothSettings(spacing=options.iron_spacing_mm, flow=options.iron_flow_percent / 100.0,
                                      speed=options.iron_speed_mm_s, press=options.iron_press_mm,
                                      layer_h=d["nominal_layer_height_mm"], filament_d=fil["diameter_mm"],
-                                     retract=_retraction(text))
+                                     retract=_retraction(text, fil.get("retraction_mm")))
         lines, smooth = ironing.smooth_ironing(lines, tip_r, surface=lambda x, y: field.T_at(x, y), cfg=cfg)
         ironing_moves = smooth["moves"]
     elif ironing_moves:  # grip, or a file the user sliced with ironing on
         progress("finish", 0.6, "Ironing the curved top")
         lines, ironing_lifted = ironing.lift_ironing(lines, tip_r, press=d["ironing"]["max_press_mm"])
     progress("finish", 0.65, "Limiting Z speed and flow")
+    # each move from where the nozzle really is, so the flow limit and the check measure the path
+    # the printer takes
+    lines = G.rechain(lines)
     lines = limit_program(lines, vz_max=d["speeds_mm_s"]["z_max"], max_vol_speed=fil["max_volumetric_speed_mm3_s"])
     progress("check", 0.7, "Safety check: making sure the print head never touches the part")
     chk = check_program(lines, head_model(options.safety), expected_max_z=prep["real_top_z"],
@@ -660,12 +691,17 @@ def _top_lines_vs_fall_line(lines: list[G.Line], prep: dict) -> float | None:
 
 
 _RETRACT_RE = re.compile(r"^;\s*retract(?:ion)?_length\s*=\s*([\d.]+)", re.MULTILINE)
+_FIL_RETRACT_RE = re.compile(r"^;\s*filament_retract(?:ion)?_length\s*=\s*([\d.]+)", re.MULTILINE)
 
 
-def _retraction(text: str) -> float:
-    """The slicer's retraction length (mm of filament), from its settings block."""
-    m = _RETRACT_RE.search(text)
-    return float(m.group(1)) if m else 0.8
+def _retraction(text: str, fallback: float | None = None) -> float:
+    """The retraction length (mm of filament) the slicer used: the filament's own where its
+    profile sets one (TPU: 0.4-0.8 mm; flexible filament jams on long retractions), else the
+    printer's, from the settings block."""
+    m = _FIL_RETRACT_RE.search(text) or _RETRACT_RE.search(text)
+    if m:
+        return float(m.group(1))
+    return float(fallback) if fallback else 0.8
 
 
 _TIME_RE = re.compile(r";\s*(?:model printing time|estimated printing time \(normal mode\)|total estimated time)"

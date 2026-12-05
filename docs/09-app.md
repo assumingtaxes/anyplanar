@@ -42,8 +42,9 @@ From source: `pip install -e ".[app]"`, then run `anyplanar-app` (or `python -m 
    the plate to give the head more room, and anything odd (for example a model that looks like it was
    exported in metres or inches).
 2. **Make it smooth.** anyplanar squashes the curved top flat, has Bambu Studio slice it in the background
-   with the stock *P1S 0.4 nozzle* and *Bambu PLA Basic* settings, bends the layers back into curves, polishes
-   the orange areas, caps Z speed and flow, and runs a full collision check with the P1S print head. The
+   with the stock *P1S 0.4 nozzle* settings and the filament you chose (*Bambu PLA Basic* unless you pick a
+   TPU), bends the layers back into curves, polishes the orange areas, caps Z speed and the flow at what the
+   filament can melt, and runs a full collision check with the P1S print head. The
    result is saved as `<name>_smooth.gcode.3mf` in `Documents/anyplanar`.
 3. **Open in Bambu Studio**: it opens on the **Preview** tab with the curved layers. Press **Print
    plate**. **Don't press Slice again:** that would replace the curved layers with normal flat ones.
@@ -61,11 +62,12 @@ model opened with it (for example dropped on its icon) appears there.
 | Turn for the best result | tries 12 rotations about Z and keeps the one where the head can follow the most. It keeps your orientation unless another is clearly better. |
 | Polish steep edges | Z anti-aliasing on the areas curved layers can't reach. |
 | Iron the top | *Off* by default. *Grip*: Bambu Studio's own ironing (10 % flow, lines 0.15 mm apart, 30 mm/s), bent onto the curved top and lifted on slopes just enough that the edge of the nozzle's flat tip doesn't dig in. Its lines run one way across the whole part, so on a slope they leave a fine, grippy texture (the first ramp print: "lines definitely reduced, feels like sandpaper"). *Smooth*: anyplanar's own ironing over the same area, up and down the slopes: straight lines on a top that slopes one way (the ramp: "excellent"), lines that bend with the slope on tops that curve every way (waves, domes; since 0.1.7). Tuned under *More settings*. Both add print time; the print time shown includes the difference. |
+| Filament | *Bambu PLA Basic* (default), *Generic TPU*, *Bambu TPU 95A HF* or *Bambu TPU 90A*: Bambu Studio's own P1S profile for it (temperatures, retraction, cooling, and how fast it melts). Each filament keeps its own ironing and infill settings, so switching back and forth keeps both sets of tweaks. The TPUs feed from the external spool, not the AMS: see [TPU and soft pads](#tpu-and-soft-pads). |
 | Plate | the build plate type (for bed temperature). |
 | More settings → Infill, Supports | passed to Bambu Studio. |
 | More settings → Top skin | the solid top is at least this thick (1 mm by default) everywhere, also where curved layers are squeezed thin. anyplanar asks Bambu Studio for as many top layers as that takes (up to 40). |
 | More settings → Top lines down the slope | experimental, off by default. Turns the top layer's lines to run straight down the slope where the top has one direction (ramps, waves; not domes). |
-| More settings → Smooth ironing | only with *Smooth*: line spacing (0.12 mm), flow (10 %), speed (20 mm/s) and press (0.05 mm: how deep the uphill edge of the nozzle's flat may press into the top on slopes). |
+| More settings → Smooth ironing | only with *Smooth*: line spacing (0.12 mm), flow (10 %), speed (20 mm/s; TPU 15) and press (0.05 mm; TPU 0.02: how deep the uphill edge of the nozzle's flat may press into the top on slopes). |
 
 New models start with the settings you used last (except the turn on the plate), so a series of
 test prints keeps its tweaks. *Reset to defaults* under *More settings* goes back.
@@ -95,10 +97,59 @@ The practice models print in minutes, so change one thing per print and compare.
 Say what you changed and what you felt or saw (rough, grainy, ridged, shiny, dull, holes, where on
 the part), and the defaults can be moved to what works.
 
+### TPU and soft pads
+
+anyplanar bends TPU's layers just as it bends PLA's: the print head, the slopes it can follow and
+the safety check are the same. What changes is handled for you when you pick a TPU under
+*Filament*:
+
+- **It melts slowly.** Bambu Studio's profiles let Generic TPU melt 3.2 mm³ a second and TPU 90A
+  2.8, against PLA's 21; TPU 95A HF manages 12. The slicer plans for that, and where curved layers
+  come out thicker than it planned, anyplanar slows those moves down to the same limit. Expect
+  Generic TPU and TPU 90A to take about twice as long as PLA (the ring: about 28 minutes against
+  16–19; the ramp: about 68 against 35), and TPU 95A HF about as long as PLA. These are the
+  estimates of the slicer that stands in for Bambu Studio in testing; the print time anyplanar
+  shows is Bambu Studio's.
+- **It retracts less.** Each TPU's own retraction (0.4 mm for Generic TPU, 0.8 mm for Bambu's)
+  is used everywhere, Smooth ironing's own travels included: long retractions jam soft filament.
+- **Its infill is gyroid**, which flexes evenly in every direction.
+
+Before you print:
+
+1. Put the TPU on the **external spool holder**: the AMS can't feed it. When you send the file
+   from Bambu Studio, untick *Use AMS*.
+2. **Dry it first.** TPU takes up moisture from the air, and wet TPU strings and bubbles. Bambu's
+   [TPU printing guide](https://wiki.bambulab.com/en/knowledge-sharing/tpu-printing-guide) gives
+   the drying times and temperatures.
+3. The P1S's stock 0.4 mm hotend is fine: Bambu Studio offers all three profiles for it.
+
+**Soft pads (VR face pads and the like).** How soft a pad feels comes mostly from inside it:
+
+- *Infill* (under *More settings*) at 5–15 %: the lower, the squishier. Start at 10 %.
+- *Top skin* is how deep the curved top is solid (1 mm by default). Thinner (0.6–0.8 mm) feels
+  softer; too thin and the infill shows through and can be felt.
+- TPU 90A is softer than 95A, and as slow as Generic TPU.
+- Shape: the curved layers follow slopes up to about 22° (29° diagonally; see
+  [how steep](05-algorithms.md#23-printable-envelope-erosion-iterated)). Keep the face side within
+  that and it comes out in smooth curved layers; steeper sides (rounded rims, like the ring
+  sample's crown) get polished steps instead.
+
+**Ironing TPU hasn't been printed yet.** Start with *Iron the top* Off. Then try *Smooth*: for
+TPU its defaults press less (0.02 mm, not 0.05) and iron slower (15 mm/s, not 20), because TPU
+gives under the nozzle's flat and springs back. If it smears or drags, lower *Flow* first.
+
+A test plan, one change per print as with PLA:
+
+1. the ramp in TPU, *Iron the top* Off: as smooth as in PLA? strings or blobs?
+2. the ramp in TPU with *Smooth*;
+3. the dome in TPU at 10 % infill: squeeze it (too hard, too soft?);
+4. your pad.
+
 ### Other ways to slice
 
 - **Slice it myself:** anyplanar gives you the squashed model (`<name>_for_slicing.3mf`). Slice it in
-  Bambu Studio with the P1S 0.4 nozzle and PLA Basic, without moving, turning or scaling it. Export the
+  Bambu Studio with the P1S 0.4 nozzle and the filament you chose in anyplanar, without moving, turning or
+  scaling it. Export the
   plate (*File → Export → Export plate sliced file*) and drop the `.gcode.3mf` back into anyplanar. You
   can drop it on the start screen too: anyplanar recognises which model it belongs to.
 - **Change settings in Bambu Studio first (beta):** anyplanar opens an editable Bambu Studio project
@@ -115,7 +166,7 @@ the part), and the defaults can be moved to what works.
 | *Bambu Studio opens the file on Prepare as a flat slab, and slices it when you click Preview* | Files made by anyplanar 0.1.2 and earlier held the squashed model too, and Bambu Studio opens a 3MF with a model as a project to slice. Don't slice it: update anyplanar and press *Make it smooth* again. Since 0.1.3 Bambu Studio leaves the model out (`--min-save`, as its own *Export plate sliced file* does), and opens the file on Preview, ready for *Print plate*. |
 | *Bambu Studio couldn't slice the model* | The message gives Bambu Studio's reason and its error code. *It didn't accept the options* means your Bambu Studio is newer or older than anyplanar expects: update anyplanar, or use *Slice it myself*. The exact command and Bambu Studio's log are in the job folder (`slice_command.txt`, `slice_log.txt`). 0.1.1 failed here with *code 4294967294* and Bambu Studio's help text, because it spelled the bed-type option wrong; fixed in 0.1.2. |
 | Infill shows through the curved top, or the top has holes | Where the curved top is low, its layers are squeezed thin. Since 0.1.6 anyplanar adds top layers until the top is at least *Top skin* thick everywhere (1 mm). If it still shows, raise *Top skin* under *More settings*. |
-| *Safety check failed, so no print file was made* | The finished file would have let the print head touch the part. Nothing was saved. Try *Careful* mode, or tilt the part in your CAD so the curved surface faces up more. |
+| *Safety check failed, so no print file was made* | The finished file would have let the print head touch the part. Nothing was saved. Try *Careful* mode, or tilt the part in your CAD so the curved surface faces up more. Up to 0.1.6 the ring sample (and other tops with steep sides) failed here with ironing on: the check took the height of the ironing, which rides on the uphill edge of the nozzle's flat, for printed material, and checked the layer's outer wall against it. Fixed in 0.1.7. |
 | *The sliced part doesn't match the prepared model* | The part was moved, turned or scaled in Bambu Studio, or other parts were on the plate. Slice the squashed model exactly as it came out. |
 | *This part doesn't fit on the P1S plate* | The model is larger than 256 × 256 mm, often because it was exported in the wrong units. |
 | The window freezes or shows *Not responding* (seen with 0.1.0 on Windows, fixed in 0.1.1) | Close the stuck window (Windows offers *Close the program*), or end **anyplanar** in Task Manager → Processes, then open it again. Install the latest release over the old one; the installer offers to close a copy that's still running. If it happens again, please send `app.log` (below): a window that hasn't finished loading after 45 s writes what each part of the app was doing into it. |
@@ -205,6 +256,8 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
 | Bambu Studio command-line slice (flags, `--curr-bed-type`, `result.json` errors, placement with `--arrange 0`) | first run on Windows (0.1.1) failed: the bed type went in as `--curr_bed_type`, and Bambu Studio only accepts option names with dashes. Fixed in 0.1.2, with every flag checked against Bambu Studio's source in `tests/test_integration.py`. The **bambu-studio** CI job makes the samples smooth through the latest Bambu Studio Linux release on every push (`packaging/bambu_slice_check.py`): with Bambu Studio 2.9.2 both the wave and the dome slice, bend and pass the safety check. 0.1.2's files still held the squashed model, so Bambu Studio on Windows opened them as a project and re-sliced them flat; since 0.1.3 the job also checks that the finished file holds no model (Bambu Studio's condition for opening it on Preview), and that its G-code tells Bambu Studio's viewer to count layers by tag. On Windows, a file without the model opened on Preview with *Print plate* ready, but the viewer stopped responding on about 150,000 layers; the layer-tag fix for that (0.1.4) is not yet confirmed in the Bambu Studio window, and nothing has been printed on a P1S yet |
 | *Iron the top*: Grip (0.1.5) | **printed** on a P1S (ramp): the lines of the top are much reduced, but the surface feels like fine sandpaper; the low end showed infill through the top (fixed by *Top skin* in 0.1.6). The **bambu-studio** CI job makes the ramp with Grip through Bambu Studio 2.9.2: 19,835 ironing moves from Z 2.05 to 14.40 mm (top 14.41 mm), safety check passes |
 | *Iron the top*: Smooth, *Top skin*, *Top lines down the slope* (0.1.6) | **tested** with PrusaSlicer standing in for Bambu Studio (`tests/test_ironing.py`): the ramp's ironing runs within 15° of the fall line, its top gets 29 layers (≥ 1 mm where thinnest), and with *Top lines down the slope* its top lines run along the slope (a wrongly guessed fill direction is measured and sliced again). Through Bambu Studio 2.9.2 (the **bambu-studio** CI job): the ramp gets 29 top layers; with *Top lines down the slope* Bambu Studio sliced the top lines at the predicted angle first time (0 deg from the fall line, printed alternately up and down the slope); Smooth irons the ramp with 99 % of its line length within 15 deg of the fall line (19 min 43 s + 5 min ironing) and the dome with 94 % (29 min 35 s + 22 min); all pass the safety check (the dome only once the slicer's wipe after ironing was raised too). **Printed** (0.1.6, P1S, PLA): the ramp with Smooth "excellent"; the wave with Smooth worse than without ironing, with a petal-shaped pattern, and about 4 × the print time. The petals were the 8 direction patches of straight lines; 0.1.7 irons curved tops with lines that bend with the slope (tested with PrusaSlicer standing in: on the wave all of the ironing within 5° of the fall line against 48 %, plastic per area 0.0197 mm for 0.0200, every point under the tip's flat, ironing time 28 min against 47; the ramp's ironing unchanged). Not yet printed |
+| TPU (0.1.7): Generic TPU, Bambu TPU 95A HF, Bambu TPU 90A | **tested** with PrusaSlicer standing in for Bambu Studio: the ramp and the ring in Generic TPU with Smooth, the dome in 95A HF and the wave in 90A with Smooth all pass the safety check, and no move of the finished files melts faster than the filament allows (within 1 %, the rounding of the written coordinates; before a fix in 0.1.7, edge polish let the ring in Generic TPU reach 3.63 mm³/s against 3.2). The **bambu-studio** CI job slices the ramp in Generic TPU, the dome in 95A HF and the wave in 90A through Bambu Studio and checks that the files name the TPU and its profile, and their melt rate. **Not yet printed** |
+| the ring and slope_steps samples (0.1.7) | **tested** with PrusaSlicer standing in: both with ironing Off, Grip and Smooth pass the safety check (the ring failed it with ironing on up to 0.1.6; see *When something goes wrong*). The ring is mostly out of reach of curved layers (2 %: its crown is steeper than the nozzle's flat can follow), so it tests edge polish and the safety check; slope_steps (all of it curved) tests how steep a slope curved layers follow. The **bambu-studio** CI job makes the ring with Smooth and slope_steps with Grip. **Not yet printed** |
 | editable project 3MF + `post_process` hook inside Bambu Studio | written from Bambu Studio's source, **not yet run** (marked beta in the app) |
 | native window (pywebview) and file dialogs on Windows/macOS | opened on Windows by a user with 0.1.0, which froze on the next launch; the fix in 0.1.1 is **not yet confirmed on Windows**. The single-instance handover is tested in the browser mode (`tests/test_app.py`) |
 | an actual print | **not yet**: follow [07-validation-plan.md](07-validation-plan.md) for the first prints |

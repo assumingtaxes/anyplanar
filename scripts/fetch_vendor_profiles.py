@@ -4,12 +4,14 @@
 Usage:
     python scripts/fetch_vendor_profiles.py            # fetch from BambuStudio master
     python scripts/fetch_vendor_profiles.py --ref v02.06.00.51
+    python scripts/fetch_vendor_profiles.py --out /tmp/profiles   # somewhere else, to compare
 
 Writes:
     data/vendor/bambustudio/<upstream sub_path>          verbatim upstream JSON (AGPL-3.0, see README there)
     data/vendor/bambustudio/flattened/{machine,process,filament}.json
                                                          inheritance resolved + "include" templates merged;
                                                          this is the shape the slicer CLIs want for --load-settings
+    data/vendor/bambustudio/flattened/filament_<id>.json the other filaments the app offers (TPU)
 
 Only the standard library is used so the script runs anywhere.
 """
@@ -52,19 +54,33 @@ FILAMENT = [
     "filament/Bambu PLA Basic @BBL P1S 0.4 nozzle.json",
     "filament/Generic PLA @base.json",
     "filament/Generic PLA.json",
+    # TPU: the profiles Bambu Studio offers for a P1S with the 0.4 mm nozzle (85A is 0.6/0.8 only)
+    "filament/fdm_filament_tpu.json",
+    "filament/Generic TPU @base.json",
+    "filament/Generic TPU.json",
+    "filament/Bambu TPU 95A HF @base.json",
+    "filament/Bambu TPU 95A HF @BBL P1S.json",
+    "filament/Bambu TPU 90A @base.json",
+    "filament/Bambu TPU 90A @BBL X1C.json",
 ]
 LEAVES = {
     "machine": "Bambu Lab P1S 0.4 nozzle",
     "process": "0.20mm Standard @BBL X1C",
     "filament": "Bambu PLA Basic @BBL P1S 0.4 nozzle",
 }
+# the other filaments the app offers: data/filaments/<id>.json names the same profile
+OTHER_FILAMENTS = {
+    "generic_tpu": "Generic TPU",
+    "bambu_tpu_95a_hf": "Bambu TPU 95A HF @BBL P1S",
+    "bambu_tpu_90a": "Bambu TPU 90A @BBL X1C",
+}
 
 
-def fetch(ref: str, sub_path: str) -> dict:
+def fetch(ref: str, sub_path: str, out: Path = OUT) -> dict:
     url = BASE.format(ref=ref) + urllib.parse.quote(sub_path)
     with urllib.request.urlopen(url, timeout=60) as r:
         data = r.read()
-    dest = OUT / sub_path
+    dest = out / sub_path
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)
     return json.loads(data)
@@ -94,23 +110,27 @@ def flatten(name: str, by_name: dict[str, dict]) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ref", default="master", help="BambuStudio git ref (branch/tag/commit)")
+    ap.add_argument("--out", type=Path, default=OUT, help="where to write (default: data/vendor/bambustudio)")
     args = ap.parse_args(argv)
+    out_dir = args.out
     by_name: dict[str, dict] = {}
     for sub in MACHINE + PROCESS + FILAMENT:
         try:
-            prof = fetch(args.ref, sub)
+            prof = fetch(args.ref, sub, out_dir)
         except Exception as exc:  # noqa: BLE001 - report and keep going
             print(f"FAILED {sub}: {exc}", file=sys.stderr)
             continue
         by_name[prof.get("name", Path(sub).stem)] = prof
         print(f"ok  {sub}")
-    flat_dir = OUT / "flattened"
+    flat_dir = out_dir / "flattened"
     flat_dir.mkdir(parents=True, exist_ok=True)
-    for kind, leaf in LEAVES.items():
+    leaves = dict(LEAVES)
+    leaves.update({f"filament_{fid}": leaf for fid, leaf in OTHER_FILAMENTS.items()})
+    for kind, leaf in leaves.items():
         flat = flatten(leaf, by_name)
         (flat_dir / f"{kind}.json").write_text(json.dumps(flat, indent=2, ensure_ascii=False) + "\n")
         print(f"flattened {kind}: {leaf} ({len(flat)} keys)")
-    (OUT / "SOURCE.txt").write_text(f"https://github.com/bambulab/BambuStudio  ref={args.ref}\n"
+    (out_dir / "SOURCE.txt").write_text(f"https://github.com/bambulab/BambuStudio  ref={args.ref}\n"
                                     "path: resources/profiles/BBL/\n")
     return 0
 

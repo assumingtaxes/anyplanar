@@ -4,7 +4,8 @@ analyse -> prepare -> Bambu Studio command-line slice -> finish -> safety check.
     python packaging/bambu_slice_check.py <bambu-studio executable> [model[+iron] ...]
 
 "+grip" or "+smooth" after a model makes it with that ironing, "+align" with the top lines down
-the slope (e.g. data/models/ramp.3mf+smooth+align).
+the slope (e.g. data/models/ramp.3mf+smooth+align), "+tpu", "+tpuhf" or "+tpu90" in Generic TPU,
+Bambu TPU 95A HF or Bambu TPU 90A instead of PLA Basic (with that filament's starting values).
 
 Run by the bambu-studio job in .github/workflows/build-app.yml against the latest Bambu Studio
 release. Exits non-zero, printing Bambu Studio's log, if any model fails.
@@ -12,6 +13,8 @@ release. Exits non-zero, printing Bambu Studio's log, if any model fails.
 
 from __future__ import annotations
 
+import json
+import math
 import os
 import re
 import sys
@@ -83,12 +86,27 @@ def viewer_layers(gcode: str) -> int:
     return n
 
 
-def fall_line_alignment(job, moves) -> str:
-    """Length-weighted share of ironing within 15 deg of the fall line (straight up/down the slope),
-    where the top slopes more than 5 deg."""
+FILAMENT_FLAGS = {"tpu": "generic_tpu", "tpuhf": "bambu_tpu_95a_hf", "tpu90": "bambu_tpu_90a"}
+
+
+def melt_rate(moves, fil: dict) -> tuple[float, float]:
+    """Highest and 99th-percentile plastic flow (mm3/s) of the printing moves after the first
+    layer. F is the speed along the whole move, Z included, so the flow is per 3D mm."""
     import numpy as np
 
-    f = job.field()
+    area = math.pi * (0.5 * fil["diameter_mm"]) ** 2
+    r = np.array([mv.e * area / mv.length * mv.f / 60.0 for mv in moves
+                  if mv.e > 0 and mv.xy_length > 0.05 and mv.layer >= 1 and mv.f > 0])
+    return (float(r.max()), float(np.percentile(r, 99))) if r.size else (0.0, 0.0)
+
+
+def fall_line_alignment(field, moves) -> str:
+    """Length-weighted share of ironing within 15 deg of the fall line (straight up/down the slope),
+    where the top slopes more than 5 deg. ``field``: the one the ironing followed, shifted to
+    where the slicer put the part."""
+    import numpy as np
+
+    f = field
     m = [mv for mv in moves if mv.xy_length > 0.05]
     if not m:
         return "no lines"
@@ -128,8 +146,10 @@ def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
         return 2
-    exe, models = argv[0], argv[1:] or ["data/models/wave.3mf+smooth", "data/models/dome.3mf+smooth",
-                                        "data/models/ramp.3mf+grip", "data/models/ramp.3mf+smooth+align"]
+    exe, models = argv[0], argv[1:] or [
+        "data/models/wave.3mf+smooth", "data/models/dome.3mf+smooth", "data/models/ramp.3mf+grip",
+        "data/models/ramp.3mf+smooth+align", "data/models/rim.3mf+smooth", "data/models/slope_steps.3mf+grip",
+        "data/models/ramp.3mf+smooth+tpu", "data/models/dome.3mf+tpuhf", "data/models/wave.3mf+smooth+tpu90"]
     work = Path(os.environ.get("ANYPLANAR_CHECK_DIR") or tempfile.mkdtemp(prefix="anyplanar-bbs-"))
     os.environ["ANYPLANAR_HOME"] = str(work / "home")
     os.environ["ANYPLANAR_OUTPUT"] = str(work / "out")
@@ -145,9 +165,16 @@ def main(argv: list[str]) -> int:
         path, *flags = m.split("+")
         iron = next((f for f in flags if f in ("grip", "smooth")), "off")
         align = "align" in flags
-        print(f"\n=== {path} ({plate}, ironing {iron}{', top lines down the slope' if align else ''})", flush=True)
+        fid = next((FILAMENT_FLAGS[f] for f in flags if f in FILAMENT_FLAGS), "bambu_pla_basic")
+        fil = engine.filament(fid)
+        print(f"\n=== {path} ({plate}, {fil['label']}, ironing {iron}"
+              f"{', top lines down the slope' if align else ''})", flush=True)
         job = engine.Job.create(Path(path))
-        engine.analyze(job, engine.Options(plate_type=plate, ironing=iron, align_top_lines=align))
+        opts = engine.filament_option_defaults(fid)
+        opts.update(plate_type=plate, ironing=iron, align_top_lines=align, filament=fid)
+        engine.analyze(job, engine.Options.from_dict(opts))
+        print(f"reach: {job.meta['analysis']['smooth_percent']}% of the curved top smooth "
+              f"({job.meta['analysis']['verdict']}), turned {job.meta['analysis']['rotation_deg']:.0f} deg")
         warped = engine.prepare(job)
         t0 = time.time()
         try:
@@ -176,6 +203,8 @@ def main(argv: list[str]) -> int:
             # model (Plater::priv::load_files: model.objects.empty()); otherwise it re-slices.
             objects = sum(z.read(n).count(b"<object ") for n in names if n.endswith(".model"))
             gcode = z.read("Metadata/plate_1.gcode").decode("utf-8", "replace")
+            ps = json.loads(z.read("Metadata/project_settings.config")) if "Metadata/project_settings.config" in names else {}
+            info = z.read("Metadata/slice_info.config").decode("utf-8", "replace") if "Metadata/slice_info.config" in names else ""
             height = re.search(r"; max_z_height: ([\d.]+)", gcode[:4000])
             block = gcode.partition("; CONFIG_BLOCK_END")[0].partition("; CONFIG_BLOCK_START")[2]
             by_tag = "; has_scarf_joint_seam = 1" in block
@@ -200,7 +229,24 @@ def main(argv: list[str]) -> int:
             failed += 1
             print(f"FAILED: the header's max_z_height should be the part's height, {top:.2f} mm")
         print(f"finished -> {out.name}: safety check ok={res['check']['ok']}, "
-              f"print time {res.get('print_time')}, {len(names)} files in the 3MF")
+              f"print time {res.get('print_time')}, {len(names)} files in the 3MF, part offset {res.get('offset_mm')} mm")
+        # the printer and Bambu Studio's "Print plate" read the filament from these
+        got = (ps.get("filament_settings_id") or [None])[0]
+        ftype = (ps.get("filament_type") or [None])[0]
+        slot = re.search(r'<filament [^>]*type="([^"]+)"', info)
+        print(f"filament: {got} ({ftype}), slice info {slot and slot.group(1)}, "
+              f"max volumetric speed {(ps.get('filament_max_volumetric_speed') or [None])[0]}, "
+              f"nozzle {(ps.get('nozzle_temperature') or [None])[0]} C")
+        if ftype != fil["kind"] or (slot and slot.group(1) != fil["kind"]) or got != fil["vendor_profile"]:
+            failed += 1
+            print(f"FAILED: the print file should carry {fil['vendor_profile']} ({fil['kind']})")
+        moves = [ln.move for ln in G.parse(gcode) if ln.move is not None]
+        top_rate, p99 = melt_rate(moves, fil)
+        cap = fil["max_volumetric_speed_mm3_s"]
+        print(f"melt rate: up to {top_rate:.2f} mm3/s (99% of moves under {p99:.2f}); {fil['label']} melts {cap} mm3/s")
+        if top_rate > 1.1 * cap:  # Bambu Studio caps before its flow ratio; rounding of E
+            failed += 1
+            print("FAILED: some moves push plastic faster than the filament can melt")
         prep = job.meta["prepared"]
         top_log = job.dir / "top_lines.txt"
         print(f"top shell layers: {prep.get('top_shell_layers')}; fall line {prep.get('fall_line')}; "
@@ -220,7 +266,8 @@ def main(argv: list[str]) -> int:
             z = [mv.z1 for mv in ironed] or [0.0]
             print(f"ironing ({iron}): {len(ironed)} printing moves, Z {min(z):.2f} to {max(z):.2f} mm, "
                   f"{res.get('ironing_lifted_moves')} lifted on slopes; {res.get('smooth_ironing')}")
-            print(f"line directions vs the fall line: {fall_line_alignment(job, ironed)}")
+            field = engine.shift_field(job.field(), *(res.get("offset_mm") or (0.0, 0.0)))
+            print(f"line directions vs the fall line: {fall_line_alignment(field, ironed)}")
             low = 0.5 * top if "ramp" in path else 0.5
             if len(ironed) < 100 or max(z) - min(z) < low or max(z) > top + 0.2:
                 failed += 1

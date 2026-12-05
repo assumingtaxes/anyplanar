@@ -55,6 +55,23 @@ def test_check_catches_body_box_hits():
     assert not r.ok
 
 
+def test_ironing_is_not_counted_as_printed_material():
+    # Ironing rides on the uphill edge of a slope, so its nozzle is above the printed top under
+    # it, and it adds a tenth of a layer at most. Counted as material, its heights made the
+    # ring's outer wall, printed earlier in the same layer, fail the check (rim.3mf, 0.1.7).
+    head = engine.head_model("careful")
+    wall = _wall(4.0)
+    n = len(wall)
+    outer = G.Line("", G.Move(103, 95, 4.4, 103, 115, 4.4, e=0.5, layer=n), modified=True)
+
+    def top(feature):
+        return G.Line("", G.Move(104, 95, 5.8, 104, 115, 5.8, e=0.002, layer=n, feature=feature), modified=True)
+
+    assert check_program(wall + [outer, top("Ironing")], head, expected_max_z=6.0).ok
+    # real material that high, 1 mm from the nozzle, is a hit for the nozzle cone
+    assert not check_program(wall + [outer, top("Top solid infill")], head, expected_max_z=6.0).ok
+
+
 def test_check_flags_out_of_plate_and_too_high():
     head = engine.head_model("careful")
     r = check_program([_bent(300.0, 2.0, 0)], head, expected_max_z=2.0)

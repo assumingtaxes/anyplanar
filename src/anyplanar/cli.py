@@ -93,7 +93,7 @@ def cmd_unwarp(a) -> int:
     src = Path(a.sliced)
     text = bambu.read_plate_gcode(src) if src.suffix == ".3mf" else src.read_text()
     lines = unwarp_gcode(G.parse(text), field, max_seg=d["unwarp_max_segment_mm"])
-    fil = json.loads((DATA / "filaments" / "bambu_pla_basic.json").read_text())
+    fil = json.loads((DATA / "filaments" / f"{a.filament}.json").read_text())
     lines = limit_program(lines, vz_max=d["speeds_mm_s"]["z_max"], max_vol_speed=fil["max_volumetric_speed_mm3_s"])
     out_text = G.emit(lines)
     if src.suffix == ".3mf":
@@ -122,6 +122,8 @@ def main(argv=None) -> int:
     p.add_argument("sliced", help=".gcode or .gcode.3mf produced by slicing warped.3mf")
     p.add_argument("--field", required=True)
     p.add_argument("-o", "--output", required=True)
+    p.add_argument("--filament", default="bambu_pla_basic",
+                   help="data/filaments/<id>.json whose melt-rate limit caps the speed (e.g. generic_tpu)")
     p.set_defaults(fn=cmd_unwarp)
     a = ap.parse_args(argv)
     return a.fn(a)

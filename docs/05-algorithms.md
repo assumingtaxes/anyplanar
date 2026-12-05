@@ -42,6 +42,16 @@ The largest such T is the fixpoint of T ← min(S, erode(T, C) + t), iterated un
 (typically < 10 iterations; it is monotone decreasing and bounded, so it converges). The reflection of C is
 handled by `reflect=True` in the component filter.
 
+**How steep, on the grid.** Each ring of cells gets C at its inner edge (conservative), so on the 0.25 mm
+analysis grid the tip flat (r_f = 0.3 mm, C = 0) holds every cell within 0.5 mm: with t = 0.2 the top may rise
+0.2 mm per 0.5 mm along X and Y (21.8°) and per 0.35 mm diagonally (29.5°). Under a 0.3 mm flat a continuous
+surface could rise at 33.7°; but lines are 0.42 mm apart, so the next line's edge sits 0.21 mm from the
+nozzle, under the flat, and a slope that never plows a neighbouring line is about atan(0.2/0.42) = 25.5°. A
+version that modelled the flat exactly (33.7° every way; 0.1.7 development) reached 38 % of the ring sample's
+curved top instead of 2 %, but replaying its program with 0.42 mm beads at exact distances put the nozzle
+cone up to 0.22 mm into them (the grid's limits: 0.14 mm, at 4 of 15,681 sampled points), and the safety
+check refused it. The grid's limits stay until `slope_steps` (2–30° ramps) has been printed.
+
 ### 2.4 Exact fast morphology by decomposition
 
 C is a min over components, each either a **disk** of radius ρ at height h_ρ (cone staircase, quantised
@@ -161,8 +171,10 @@ boundaries in slicer space), identity below z_b so the first layers and the bed 
    so it is laid on the downhill strokes, where the touching edge trails and smooths it in: the
    share moves over gradually, from none where the opening touches to all of it where it is held
    0.02 mm off, so no edge shows where the slope crosses that line. Straight lines are joined by an ironing turn; other jumps lift by 0.4 mm over the printed
-   top (retracting when longer than 2 mm). The run ends where the slicer's ended, with its feed
-   rate, so its wipe and retraction carry on unchanged.
+   top (retracting when longer than 2 mm, by the filament's own retraction). The run ends where the slicer's ended, with its feed
+   rate, so its wipe and retraction carry on unchanged. Bambu Studio brackets each ironing path with
+   `M1031 S1` / `M1031 S0` (`IRONING_EXTRUSIONS_START/END`); Smooth drops the slicer's and writes its
+   own around its paths, never around a hop.
 5. **Travel**: v0 relies on the slicer's z-hop (in slicer space, unwarped to real space) — adequate for the
    test parts; M3 replaces it with `Z_safe` from §2.2 along the travel path (+ clearance margin).
 
@@ -195,7 +207,17 @@ check with the dilation of §2.2, add violated pairs, re-solve) — usually a ha
 - **Flow:** E_real = E_slicer·J (thickness scales, width constant). Assumes the slicer's bead model
   (rounded rectangle) holds for t ∈ [0.08, 0.28] — to be checked by the flow coupons ([07](07-validation-plan.md) §3).
 - **Z speed:** each modified move with Δz is capped at F ≤ v_z,max·60·L/|Δz| (v_z,max = 20 mm/s on P1S).
-- **Volumetric:** F ≤ 60·Q_max·L/(E·A_fil), Q_max = 21 mm³/s for Bambu PLA Basic.
+- **Volumetric:** F ≤ 60·Q_max·L/(E·A_fil), L the move's 3D length (F is the speed along all of it),
+  Q_max the chosen filament's melt limit from its Bambu Studio profile: 21 mm³/s for Bambu PLA Basic,
+  3.2 for Generic TPU, 12 for Bambu TPU 95A HF, 2.8 for Bambu TPU 90A (`data/filaments/`). Bambu Studio
+  slows its own moves to it; bent layers up to J = 1.4 thick need this second cap, and with TPU it
+  binds on most of the curved top.
+- **From where the nozzle is:** a rewritten move is written with all three axes, so the printer goes
+  from the end of the move before it, whatever the move's own start says, and L must be measured from
+  there. `io/gcode.rechain` starts every rewritten move that follows another at that move's end, before
+  the caps and the safety check (§8) run. Up to 0.1.7's fix, edge polish (§7) left polished runs
+  starting up to 0.1 mm away from the nozzle; on the ring in Generic TPU the caps then measured moves
+  up to 13 % longer than printed, and the finished file melted 3.63 mm³/s against the profile's 3.2.
 - **Z acceleration** (500 mm/s²): a Z ripple of amplitude A and wavelength λ at speed v needs
   A·(2πv/λ)² ≤ 500. Planned: per-move curvature check, slow down where violated (M3).
 
@@ -206,9 +228,18 @@ layers *above* T (shifted-identity region). Run ZAA with the true surface S on `
 moves of the top layers: dz = clamp(S − z, ±h/2), E ×= (t + dz)/t, walls never raised. Because |dz| < t the
 pass is collision-safe by construction except for raised walls (which are disabled).
 
+The path stays joined up (0.1.7): a run of polished moves leaves the slicer's path and comes back to it
+(dz = 0 at its first and last points, where it meets an unpolished move); two polished moves that follow
+on from each other meet at one height, the one nearer the slicer's path (so a top handing over to a wall
+doesn't raise the wall); a move with no XY travel (a deretraction on the spot) isn't polished, which would
+only bob the nozzle up and back down.
+
 ## 8. Verification — `sim/`
 
 - **Deposition model:** bead top = nozzle z over a disk of radius w/2 around the path; surface error
   = deposited top − S. Compare planar vs non-planar RMS. (Toy, but monotone in the quantities we optimise.)
 - **Collision check (M3):** replay the program; maintain H on the grid; at each extrusion/travel point check
   z_nozzle ≥ Z_safe(p) from the *current* H, then update H with the bead. Any violation blocks emission.
+  Ironing is checked but not deposited: it adds a tenth of a layer, and on a slope its nozzle rides on
+  the uphill edge of its flat, above the printed top under it. Deposited (0.1.6), its heights made the
+  ring sample's outer wall, printed earlier in the same layer, fail the check (`safety.py`).

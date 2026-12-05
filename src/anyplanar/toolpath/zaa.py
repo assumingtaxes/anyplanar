@@ -16,6 +16,10 @@ lower one is the classic ZAA collision; Orca does the same).
 
 Because |dz| < h, the nozzle never dips below the previous layer: collision-safe by
 construction, apart from the wall-raising case above.
+
+The printer starts every move where the last one ended, whatever the move's own start says, so
+:func:`apply_zaa` keeps the path joined up: a run of polished moves leaves the unpolished path
+and comes back to it at its ends, and two polished moves meet at one height.
 """
 
 from __future__ import annotations
@@ -61,11 +65,14 @@ def zaa_move(m: Move, surface: HeightField, layer_h: float, step: float = 0.2, m
 def apply_zaa(lines: list[Line], surface: HeightField, layer_h: float, features=DEFAULT_FEATURES,
               step: float = 0.2, max_frac: float = 0.5, min_dz: float = 0.02) -> list[Line]:
     """:func:`zaa_move` on every matching extrusion, with the surface sampled once for the whole
-    program."""
+    program.
+
+    Only moves that go somewhere are polished: lifting a deretraction (E only) would make the
+    nozzle bob up and back down where the line starts."""
     from .warp import subdivide
 
     sel = [i for i, ln in enumerate(lines)
-           if ln.move is not None and ln.move.e > 0 and ln.move.feature in features]
+           if ln.move is not None and ln.move.e > 0 and ln.move.xy_length > 0 and ln.move.feature in features]
     if not sel:
         return list(lines)
     moves = [lines[i].move for i in sel]
@@ -79,6 +86,29 @@ def apply_zaa(lines: list[Line], surface: HeightField, layer_h: float, features=
     dz = np.clip(np.where(use, d, 0.0), -h * max_frac, h * max_frac)
     dz = np.where(raise_ok, dz, np.minimum(dz, 0.0))
     dz = np.where(np.abs(dz) < min_dz, 0.0, dz)
+    # Join the path up. A polished move that carries straight on from the polished move before it
+    # meets it at one height, the nearer the slicer's path of the two (a wall a top hands over to
+    # is still never raised); any other starts where the nozzle is, on the unpolished path, and a
+    # polished move that nothing polished carries on from ends there too.
+    last = first + n
+    prev_move = -1
+    joined = np.zeros(len(moves), bool)
+    k = 0
+    for i, ln in enumerate(lines):
+        if ln.move is None:
+            continue
+        if k < len(sel) and i == sel[k]:
+            joined[k] = (k > 0 and prev_move == sel[k - 1]
+                         and bool(np.all(np.abs(P[first[k]] - P[last[k - 1]]) < 1e-6)))
+            k += 1
+        prev_move = i
+    dz[first[~joined]] = 0.0
+    ends_run = np.ones(len(moves), bool)
+    ends_run[:-1] = ~joined[1:]
+    dz[last[ends_run]] = 0.0
+    for k in np.flatnonzero(joined):
+        a, b = dz[last[k - 1]], dz[first[k]]
+        dz[last[k - 1]] = dz[first[k]] = a if abs(a) <= abs(b) else b
     changed = np.zeros(len(moves), bool)
     np.logical_or.at(changed, owner, dz != 0)
     X, Y, Z, DZ, H = P[:, 0].tolist(), P[:, 1].tolist(), (P[:, 2] + dz).tolist(), dz.tolist(), h.tolist()

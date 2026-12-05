@@ -278,6 +278,35 @@ def emit(lines: list[Line], absolute_e: bool | None = None) -> str:
     return "\n".join(out) + "\n"
 
 
+def rechain(lines: list[Line], tol: float = 1e-6) -> list[Line]:
+    """Start every rewritten move where the printer really is.
+
+    A rewritten move is written with all three axes, so the printer goes from wherever the move
+    before it ended to (x1, y1, z1), whatever x0, y0, z0 say. A pass that moves one end of a move
+    (edge polish, ironing) can leave the next move's start behind; the feed limit and the safety
+    check measure moves from their start, so it has to be where the nozzle is. Only rewritten
+    moves that follow a rewritten move are joined: after one of the slicer's own lines (or a
+    G28/G91/G92) the position is the slicer's to say."""
+    out: list[Line] = []
+    cur = None
+    for ln in lines:
+        m = ln.move
+        if m is None:
+            if ln.raw.split(";", 1)[0].strip().upper().startswith(("G28", "G91", "G92")):
+                cur = None
+            out.append(ln)
+            continue
+        if not ln.modified:
+            cur = None
+            out.append(ln)
+            continue
+        if cur is not None and max(abs(m.x0 - cur[0]), abs(m.y0 - cur[1]), abs(m.z0 - cur[2])) > tol:
+            ln = replace(ln, move=replace(m, x0=cur[0], y0=cur[1], z0=cur[2]))
+        out.append(ln)
+        cur = (ln.move.x1, ln.move.y1, ln.move.z1)
+    return out
+
+
 def moves(lines: list[Line]) -> Iterator[Move]:
     for ln in lines:
         if ln.move is not None:

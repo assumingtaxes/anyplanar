@@ -83,3 +83,21 @@ def test_p1s_model_loads_and_prefers_rises_along_y():
     assert vx > 2 * vy + 1.0
     ranked = best_rotation(lambda a: ramp_x if a == 0 else ramp_y, head, res, [0, 90])
     assert ranked[0][0] == 90.0
+
+
+def test_p1s_envelope_keeps_the_nozzle_off_the_part():
+    head = ToolheadModel.load(DATA / "bambu_p1s_stock.json")
+    res = 0.25
+    yy, xx = np.mgrid[0:120, 0:120] * res
+    S = 2 + 3 * np.exp(-((xx - 15) ** 2 + (yy - 15) ** 2) / 8)  # a steep bump
+    T = printable_envelope(S, res, head, layer_allowance=0.2)
+    assert np.all(T <= S + 1e-9)
+    rng = np.random.default_rng(1)
+    p = rng.integers(0, 120, (20000, 2))
+    q = np.clip(p + rng.integers(-14, 15, (20000, 2)), 0, 119)
+    r = np.linalg.norm((p - q) * res, axis=1)
+    cone = np.interp(r, [0.3, 0.34, 2.33, 2.81, 3.5], [0.0, 0.05, 2.5, 3.0, 3.5])
+    rise = T[q[:, 0], q[:, 1]] - T[p[:, 0], p[:, 1]]
+    assert np.all(rise <= cone + 0.2 + 1e-6)  # the cone at the true distance, plus one layer
+    flat = r <= 0.3 + 1e-9
+    assert np.all(rise[flat] <= 0.2 + 1e-6)  # under the flat: one layer

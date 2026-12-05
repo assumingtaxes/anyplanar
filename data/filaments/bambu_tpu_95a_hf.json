@@ -1,0 +1,47 @@
+{
+  "_doc": "anyplanar normalised filament spec. From Bambu Studio 'Bambu TPU 95A HF @BBL P1S' (flattened: data/vendor/bambustudio/flattened/filament_bambu_tpu_95a_hf.json), which Bambu Studio offers for the P1S with the 0.4 mm nozzle. Where the vendor file has [Standard, High-Flow] hotend variants, these are the Standard values (the P1S's stock hotend).",
+  "id": "bambu_tpu_95a_hf",
+  "label": "Bambu TPU 95A HF",
+  "kind": "TPU",
+  "flexible": true,
+  "ams": false,
+  "help": "Bambu Lab's high-flow TPU 95A, external spool. 12 mm³/s: prints about 3 × faster than Generic TPU.",
+  "vendor_profile": "Bambu TPU 95A HF @BBL P1S",
+  "vendor_file": "filament_bambu_tpu_95a_hf.json",
+  "diameter_mm": 1.75,
+  "density_g_cm3": 1.22,
+  "nozzle_temp_c": 230,
+  "nozzle_temp_initial_layer_c": 230,
+  "nozzle_temp_range_c": [
+    200,
+    250
+  ],
+  "bed_temp_c": {
+    "textured_pei": 35,
+    "hot_plate": 35,
+    "eng_plate": 30,
+    "cool_plate": 30
+  },
+  "flow_ratio": 1.0,
+  "max_volumetric_speed_mm3_s": 12.0,
+  "retraction_mm": 0.8,
+  "fan": {
+    "min_pct": 100,
+    "max_pct": 100,
+    "slow_down_layer_time_s": 8.0,
+    "slow_down_min_speed_mm_s": 10.0
+  },
+  "ironing_defaults": {
+    "iron_spacing_mm": 0.12,
+    "iron_flow_percent": 10.0,
+    "iron_speed_mm_s": 15.0,
+    "iron_press_mm": 0.02,
+    "_why": "starting points, not yet printed: TPU gives under the nozzle's flat and springs back, so it is pressed less (0.02 mm, not PLA's 0.05) and ironed slower (15 mm/s, not 20) to soften the surface instead of dragging it"
+  },
+  "slicer_overrides": {
+    "sparse_infill_pattern": "gyroid",
+    "_why": "gyroid flexes evenly in every direction and never stacks crossings in one layer, the usual choice for TPU (and for squishy pads)"
+  },
+  "confidence": "vendor",
+  "nonplanar_notes": "TPU's melt-rate limit is a fraction of PLA's, so where curved layers are thicker than the slicer planned (J > 1) planning/feed.py slows the moves down to it; its retraction (filament_retraction_length) is what Smooth ironing uses for its own travels."
+}

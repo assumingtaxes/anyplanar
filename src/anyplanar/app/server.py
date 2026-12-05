@@ -62,7 +62,20 @@ def remember_options(opts: "engine.Options") -> None:
     small prints keeps its tweaks). The rotation belongs to one model and isn't carried over."""
     s = load_settings()
     s["last_options"] = {k: v for k, v in engine.asdict(opts).items() if k != "rotation_deg"}
+    # and, per filament, the settings that go with it (ironing, infill): see with_filament
+    s.setdefault("by_filament", {})[opts.filament] = {k: getattr(opts, k) for k in engine.FILAMENT_OPTION_KEYS}
     save_settings(s)
+
+
+def with_filament(current: dict, change: dict) -> dict:
+    """The options after ``change``. Switching filament brings back the ironing and infill last
+    used with that filament, or its starting values (TPU irons slower and presses less than
+    PLA), so a PLA test series and a TPU one each keep their own tweaks."""
+    new = change.get("filament")
+    if not new or new == current.get("filament", engine.Options.filament):
+        return {**current, **change}
+    kept = load_settings().get("by_filament", {}).get(new) or engine.filament_option_defaults(new)
+    return {**current, **{k: v for k, v in kept.items() if k in engine.FILAMENT_OPTION_KEYS}, **change}
 
 
 def starting_options(job: "engine.Job") -> dict:
@@ -347,7 +360,11 @@ def api_status(h: Handler, query):
             "samples": [{"id": k, "label": v[0], "description": v[1]} for k, v in SAMPLES.items()
                         if (paths.data_dir() / "models" / f"{k}.3mf").exists()],
             "recent": recent_jobs(), "busy": h.app.busy(), "plate_types": engine.PLATE_TYPES,
-            "defaults": engine.asdict(engine.Options()), "desktop": bool(os.environ.get("ANYPLANAR_DESKTOP"))})
+            "defaults": engine.asdict(engine.Options()), "desktop": bool(os.environ.get("ANYPLANAR_DESKTOP")),
+            "filaments": [{"id": k, "label": f["label"], "kind": f["kind"], "help": f.get("help", ""),
+                           "max_volumetric_speed": f["max_volumetric_speed_mm3_s"], "ams": f.get("ams", True),
+                           "defaults": engine.filament_option_defaults(k)}
+                          for k, f in engine.filaments().items()]})
 
 
 def api_heartbeat(h: Handler, query):
@@ -429,7 +446,7 @@ def api_options(h: Handler, jid: str, query):
     """Options that don't change the analysis (polish, ironing, plate, infill, supports, top skin)
     are just saved; Make it smooth prepares and slices again with them."""
     job = engine.Job.open(jid)
-    opts = engine.Options.from_dict({**starting_options(job), **h.body_json()})
+    opts = engine.Options.from_dict(with_filament(starting_options(job), h.body_json()))
     job.meta["options"] = engine.asdict(opts)
     job.save()
     remember_options(opts)

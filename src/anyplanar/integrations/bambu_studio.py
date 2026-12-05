@@ -4,8 +4,8 @@ Bambu Studio has no plugin API, so anyplanar connects to it in the three ways it
 
 1. **Background slicing (main path).** Bambu Studio's executable doubles as a command-line
    slicer (``--slice``, ``--load-settings``, ``--export-3mf``; BambuStudio.cpp). anyplanar
-   slices the squashed model with the stock P1S 0.4 / PLA Basic profiles, finishes the G-code,
-   and hands back a ready-to-print ``.gcode.3mf``.
+   slices the squashed model with the stock P1S 0.4 profiles (PLA Basic, or the TPU chosen in
+   the app), finishes the G-code, and hands back a ready-to-print ``.gcode.3mf``.
 2. **Open in Bambu Studio.** The finished ``.gcode.3mf`` opens in Bambu Studio's preview,
    where the user presses Print / Send exactly as usual (cloud, LAN or SD card).
 3. **Post-processing hook (editable project, beta).** Bambu Studio runs the commands listed in
@@ -133,6 +133,14 @@ def _vendor(kind: str) -> dict:
     return json.loads((paths.data_dir() / "vendor" / "bambustudio" / "flattened" / f"{kind}.json").read_text())
 
 
+def _filament_profile(options) -> dict:
+    """The Bambu Studio filament profile of the filament chosen in the app."""
+    from ..engine import filament
+
+    spec = filament(getattr(options, "filament", None))
+    return json.loads((paths.data_dir() / "vendor" / "bambustudio" / "flattened" / spec["vendor_file"]).read_text())
+
+
 def vendor_top_shell_layers() -> int:
     return int(_vendor("process").get("top_shell_layers", "5"))
 
@@ -141,10 +149,13 @@ def process_overrides(options, prepared: dict | None = None) -> dict[str, str]:
     """Settings for the squashed-model slice, as Bambu Studio string values. ``prepared`` is the
     job's ``meta["prepared"]``: the solid top layers for the thinnest curved layers
     (engine.top_shell_layers) and the fill direction that lays the top lines down the slope."""
-    from ..engine import defaults
+    from ..engine import defaults, filament
 
     prepared = prepared or {}
     o = {k: str(v) for k, v in defaults()["slicer_overrides_for_warped_slice"].items() if not k.startswith("_")}
+    # what the filament asks for (TPU: gyroid infill)
+    o.update({k: str(v) for k, v in filament(getattr(options, "filament", None)).get("slicer_overrides", {}).items()
+              if not k.startswith("_")})
     # never fewer top layers than the vendor profile: the skin gets thinner where layers are bent
     want = max(int(o.get("top_shell_layers", "4")), int(prepared.get("top_shell_layers") or 0))
     if vendor_top_shell_layers() >= want:
@@ -164,7 +175,7 @@ def process_overrides(options, prepared: dict | None = None) -> dict[str, str]:
 
 def write_profiles(folder: Path, options, prepared: dict | None = None) -> tuple[Path, Path, Path]:
     folder.mkdir(parents=True, exist_ok=True)
-    machine, process, fil = _vendor("machine"), _vendor("process"), _vendor("filament")
+    machine, process, fil = _vendor("machine"), _vendor("process"), _filament_profile(options)
     process.update(process_overrides(options, prepared))
     out = []
     for name, data in (("machine", machine), ("process", process), ("filament", fil)):
@@ -237,7 +248,10 @@ def _popen_kwargs() -> dict:
 
 
 def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Path, Path, Path],
-                  plate_type: str, iron: bool = False, prepared: dict | None = None) -> tuple[list[str], Path]:
+                  plate_type: str, iron: bool = False, prepared: dict | None = None,
+                  filament: dict | None = None) -> tuple[list[str], Path]:
+    """The slicer's command line. ``filament`` is the app's filament spec (data/filaments): Bambu
+    Studio reads it from the profile files; the PrusaSlicer stand-in gets its limits as flags."""
     machine, process, fil = profiles
     if app.kind == "prusa":
         out = outdir / "sliced.gcode"
@@ -250,6 +264,13 @@ def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Pat
             extra += ["--top-solid-layers", str(max(int(prepared["top_shell_layers"]), vendor_top_shell_layers()))]
         if prepared.get("infill_direction") is not None:
             extra += ["--fill-angle", f"{float(prepared['infill_direction']):g}"]
+        if filament and filament.get("kind") != "PLA":
+            extra += ["--filament-max-volumetric-speed", f"{filament['max_volumetric_speed_mm3_s']:g}",
+                      "--temperature", str(filament["nozzle_temp_c"]),
+                      "--first-layer-temperature", str(filament["nozzle_temp_initial_layer_c"]),
+                      "--retract-length", f"{filament['retraction_mm']:g}"]
+            if filament.get("slicer_overrides", {}).get("sparse_infill_pattern") == "gyroid":
+                extra += ["--fill-pattern", "gyroid"]
         return app.cmd + ["--export-gcode", "--load", str(ini)] + extra + ["--output", str(out), str(model)], out
     out = outdir / "sliced.gcode.3mf"
     # --min-save leaves the (squashed) model out of the 3MF, like Bambu Studio's own "Export plate
@@ -331,8 +352,11 @@ def _slice_once(app, model, workdir, options, progress, timeout, prepared) -> Pa
         shutil.rmtree(outdir)
     outdir.mkdir(parents=True)
     profiles = write_profiles(workdir / "profiles", options, prepared)
+    from ..engine import filament
+
     cmd, out = slice_command(app, model, outdir, profiles, options.plate_type,
-                             iron=getattr(options, "ironing", "off") != "off", prepared=prepared)
+                             iron=getattr(options, "ironing", "off") != "off", prepared=prepared,
+                             filament=filament(getattr(options, "filament", None)))
     (workdir / "slice_command.txt").write_text(" ".join(shlex.quote(c) for c in cmd))
     log = open(workdir / "slice_log.txt", "w", encoding="utf-8", errors="replace")
     t0 = time.time()
@@ -411,7 +435,7 @@ def hook_command(job_dir: Path) -> str:
 
 
 def project_settings(options, hook: str, prepared: dict | None = None) -> dict:
-    machine, process, fil = _vendor("machine"), _vendor("process"), _vendor("filament")
+    machine, process, fil = _vendor("machine"), _vendor("process"), _filament_profile(options)
     process.update(process_overrides(options, prepared))
     cfg: dict = {}
     for d in (machine, process, fil):

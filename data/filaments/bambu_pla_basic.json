@@ -1,17 +1,48 @@
 {
   "_doc": "anyplanar normalised filament spec. From Bambu Studio 'Bambu PLA Basic @BBL P1S 0.4 nozzle' (flattened: data/vendor/bambustudio/flattened/filament.json). Arrays in the vendor file are [Standard, High-Flow] extruder variants; the P1S stock hotend is Standard.",
   "id": "bambu_pla_basic",
+  "label": "Bambu PLA Basic",
+  "kind": "PLA",
+  "flexible": false,
+  "ams": true,
+  "help": "PLA in the AMS or on the external spool. What anyplanar's defaults were printed with.",
   "vendor_profile": "Bambu PLA Basic @BBL P1S 0.4 nozzle",
+  "vendor_file": "filament.json",
   "diameter_mm": 1.75,
   "density_g_cm3": 1.26,
   "nozzle_temp_c": 220,
   "nozzle_temp_initial_layer_c": 220,
-  "nozzle_temp_range_c": [190, 240],
-  "bed_temp_c": {"textured_pei": 55, "hot_plate": 55, "cool_plate": 35},
+  "nozzle_temp_range_c": [
+    190,
+    240
+  ],
+  "bed_temp_c": {
+    "textured_pei": 55,
+    "hot_plate": 55,
+    "cool_plate": 35
+  },
   "flow_ratio": 0.98,
   "max_volumetric_speed_mm3_s": 21,
-  "fan": {"min_pct": 100, "max_pct": 100, "slow_down_layer_time_s": 4, "slow_down_min_speed_mm_s": 20, "close_fan_first_layers": 1},
-  "generic_pla_fallback": {"vendor_profile": "Generic PLA", "max_volumetric_speed_mm3_s": 12, "slow_down_layer_time_s": 8},
+  "fan": {
+    "min_pct": 100,
+    "max_pct": 100,
+    "slow_down_layer_time_s": 4,
+    "slow_down_min_speed_mm_s": 20,
+    "close_fan_first_layers": 1
+  },
+  "generic_pla_fallback": {
+    "vendor_profile": "Generic PLA",
+    "max_volumetric_speed_mm3_s": 12,
+    "slow_down_layer_time_s": 8
+  },
   "confidence": "vendor",
-  "nonplanar_notes": "Non-planar top skins print slower (Z-speed cap) so the 4 s minimum layer time rarely binds; thick real layers (J>1) raise mm^3/s at constant F - planning/feed.py caps at max_volumetric_speed."
+  "nonplanar_notes": "Non-planar top skins print slower (Z-speed cap) so the 4 s minimum layer time rarely binds; thick real layers (J>1) raise mm^3/s at constant F - planning/feed.py caps at max_volumetric_speed.",
+  "retraction_mm": 0.8,
+  "ironing_defaults": {
+    "iron_spacing_mm": 0.12,
+    "iron_flow_percent": 10.0,
+    "iron_speed_mm_s": 20.0,
+    "iron_press_mm": 0.05
+  },
+  "slicer_overrides": {}
 }

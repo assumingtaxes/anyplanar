@@ -160,6 +160,47 @@ def test_smooth_ironing_raises_the_slicers_wipe_after_it():
     assert (w[0].x1, w[0].e) == (end.x1 - 0.5, -0.76) and out[-3].raw == "; CHANGE_LAYER"
 
 
+def test_smooth_ironing_keeps_the_nozzle_up_where_it_stopped_and_no_further():
+    # PrusaSlicer retracts and lifts on the spot where its ironing ended, under the next layer's
+    # name, then travels to the next start (no retraction on the way) and comes down there.
+    # What happens on the spot rises with the ironing's end (the flat's uphill edge would
+    # otherwise come back down onto the slope it just ironed); the travel, the next start and
+    # the slicer's own end of print (not bent) are left as they are.
+    slope = 0.3
+    src = _slicer_ironing(slope)
+    end = src[-1].move
+    x, y, z = end.x1, end.y1, end.z1
+    nx, ny = 103.0, 105.0
+    zn = _surface(nx, slope)  # the next layer's start, down on the top (a clamped area)
+
+    def bent(raw, *m, **kw):
+        return G.Line(raw, G.Move(*m, **kw), modified=True)
+
+    tail = [G.Line(";LAYER_CHANGE"),
+            bent("G1 E-.4 F2400", x, y, z, x, y, z, e=-0.4, f=2400, feature="Perimeter", layer=1),
+            bent("G1 Z.5 F18000", x, y, z, x, y, z + 0.13, f=18000, feature="Perimeter", layer=1),
+            bent("G1 X103 Y105", x, y, z + 0.13, nx, ny, zn + 0.13, f=18000, feature="Ironing", layer=1),
+            bent("G1 Z.4", nx, ny, zn + 0.13, nx, ny, zn, f=18000, feature="Ironing", layer=1),
+            bent("G1 E.4 F2400", nx, ny, zn, nx, ny, zn, e=0.4, f=2400, feature="Ironing", layer=1),
+            G.Line(";TYPE:Perimeter"),
+            bent("G1 F2358", nx, ny, zn, nx, ny, zn, f=2358, feature="Perimeter", layer=1)]
+    end_of_print = G.Line("G1 Z20 F3000", G.Move(nx, ny, zn, nx, ny, 20.0, f=3000, feature="Custom", layer=1))
+    prog = _top(slope) + src + tail
+    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=20, press=PRESS)
+    out, _ = smooth_ironing(prog, R, surface=lambda x, y: _surface(x, slope), cfg=cfg)
+    k = next(i for i, ln in enumerate(out) if ln.raw == "G1 E-.4 F2400")
+    retract, lift = out[k].move, out[k + 1].move
+    last = next(ln.move for ln in reversed(out[:k]) if ln.move is not None)
+    assert retract.z0 == retract.z1 == last.z1 > z + 0.02  # stays up where the ironing ended
+    assert retract.z1 >= _surface(x + R, slope) - PRESS - 0.02
+    assert lift.z0 == retract.z1 and lift.z1 == z + 0.13
+    assert out[k + 2:] == tail[3:]  # the travel and all after it: as the slicer wrote them
+    # the end of print right after the ironing: not the ironing's to change
+    out, _ = smooth_ironing(_top(slope) + src + [G.Line(";LAYER_CHANGE"), end_of_print], R,
+                            surface=lambda x, y: _surface(x, slope), cfg=cfg)
+    assert out[-1] is end_of_print
+
+
 def _bump(x, y):
     """A low dome: the fall lines point every way (17 deg at its foot)."""
     return 7.0 - 0.04 * ((np.asarray(x) - 105.0) ** 2 + (np.asarray(y) - 105.0) ** 2)
@@ -209,6 +250,49 @@ def test_smooth_ironing_bends_with_a_top_that_slopes_every_way():
     for m in iron:
         rim = _bump(m.x1, m.y1) + R * 0.08 * math.hypot(m.x1 - 105.0, m.y1 - 105.0)
         assert m.z1 >= rim - PRESS - 0.04
+
+
+def _bracketed(prog):
+    """Bambu Studio's way: M1031 S1 before each ironing path, S0 after it."""
+    out, inside = [], False
+    for ln in prog:
+        iron = ln.move is not None and ln.move.feature == "Ironing"
+        if iron and not inside:
+            out.append(G.Line("M1031 S1 ;IRONING_EXTRUSIONS_START"))
+            inside = True
+        elif not iron and inside:
+            out.append(G.Line("M1031 S0 ;IRONING_EXTRUSIONS_END"))
+            inside = False
+        out.append(ln)
+    if inside:
+        out.append(G.Line("M1031 S0 ;IRONING_EXTRUSIONS_END"))
+    return out
+
+
+@pytest.mark.parametrize("shape", ["slope", "bump"])
+def test_smooth_ironing_keeps_bambus_ironing_brackets_around_its_own_paths(shape):
+    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=20, press=PRESS)
+    if shape == "slope":
+        prog, surface = _top(0.3) + _bracketed(_slicer_ironing(0.3)), (lambda x, y: _surface(x, 0.3))
+    else:
+        prog, surface = _bracketed(_bump_program()), _bump
+    out, _ = smooth_ironing(prog + [G.Line("; CHANGE_LAYER")], R, surface=surface, cfg=cfg)
+    state, seen = False, []
+    for ln in out:
+        if ln.move is None and ln.raw.startswith("M1031"):
+            want = ln.raw.startswith("M1031 S1")
+            assert want != state  # alternates: never on twice or off twice
+            state = want
+            seen.append(want)
+            continue
+        m = ln.move
+        if m is None or m.feature != "Ironing" or m.xy_length == 0:
+            continue
+        if m.e > 0:
+            assert state, "Smooth's ironing ran outside Bambu's ironing brackets"
+        if m.f == cfg.travel_speed * 60:
+            assert not state, "a hop between lines ran inside the ironing brackets"
+    assert seen and seen[0] is True and state is False
 
 
 def _ramp(tmp_path, monkeypatch, **opts):

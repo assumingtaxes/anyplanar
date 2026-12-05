@@ -45,8 +45,11 @@ From source: `pip install -e ".[app]"`, then run `anyplanar-app` (or `python -m 
    with the stock *P1S 0.4 nozzle* and *Bambu PLA Basic* settings, bends the layers back into curves, polishes
    the orange areas, caps Z speed and flow, and runs a full collision check with the P1S print head. The
    result is saved as `<name>_smooth.gcode.3mf` in `Documents/anyplanar`.
-3. **Open in Bambu Studio** and press **Print plate**. **Don't press Slice again:** that would replace the
-   curved layers with normal flat ones.
+3. **Open in Bambu Studio**, open its **Preview** tab and press **Print plate**. **Don't press Slice
+   again:** that would replace the curved layers with normal flat ones. The **Prepare** tab shows a flat
+   slab: that's the squashed model Bambu Studio sliced, kept in the file. The curves are only in the
+   G-code, which the Preview tab shows. If Bambu Studio offers only **Slice plate** (it has dropped the
+   G-code), copy the file to the printer's microSD card and print it from the printer's screen instead.
 
 The **Print paths** view shows the bent layers of the finished file; the slider steps through them.
 

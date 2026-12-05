@@ -387,7 +387,7 @@ function renderDone() {
       <div class="fact"><b>${(j.analysis && j.analysis.smooth_percent) ?? '–'}%</b><span>of the curved top smooth</span></div>
     </div>
     <button type="button" class="btn btn-primary btn-big" data-action="open">${ICON.open}Open in ${esc(opener)}</button>
-    <div class="tip"><b>In Bambu Studio, go straight to “Print plate”.</b>Don't press Slice again: that would make normal flat layers and undo the curves.</div>
+    <div class="tip"><b>In Bambu Studio, open the Preview tab, then press “Print plate”.</b>The Prepare tab shows a flat slab: that's the squashed shape Bambu Studio sliced, and it's expected. The curves are in the print file. Don't press Slice: that would make normal flat layers and undo the curves. If Bambu Studio only offers “Slice plate”, copy the file to the printer's microSD card (Show in folder) and print it from the printer's screen.</div>
     <div class="btn-row">
       <button type="button" class="btn" data-action="reveal">${ICON.folder}Show in folder</button>
       ${desktop ? `<button type="button" class="btn" data-action="save-copy">${ICON.save}Save a copy…</button>`
@@ -535,7 +535,7 @@ async function action(name) {
         return renderReview();
       case 'open': {
         const r = await api(`/api/jobs/${j.id}/open`, { method: 'POST', json: { what: 'result' } });
-        return toast(`Opening in ${r.with}. Check the preview, then press “Print plate”.`, 7000);
+        return toast(`Opening in ${r.with}. Open its Preview tab to see the curves, then press “Print plate”.`, 7000);
       }
       case 'project': {
         toast('Making an editable Bambu Studio project…');

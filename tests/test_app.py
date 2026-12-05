@@ -84,6 +84,18 @@ def test_analyze_options_and_manual_mode(server):
     assert code == 400 and "sliced" in err["error"]
 
 
+def test_the_last_settings_carry_over_to_the_next_model(server):
+    # a test series: tweak the ironing on one print, and the next model starts from the tweaks
+    _, a = call(server, "/api/samples/ramp", "POST")
+    assert wait(server, call(server, f"/api/jobs/{a['id']}/analyze", "POST", {"auto_rotate": False})[1])["state"] == "done"
+    code, j = call(server, f"/api/jobs/{a['id']}/options", "POST", {"ironing": "smooth", "iron_spacing_mm": 0.1})
+    assert code == 200 and j["options"]["ironing"] == "smooth"
+    _, b = call(server, "/api/samples/dome", "POST")
+    task = wait(server, call(server, f"/api/jobs/{b['id']}/analyze", "POST", {})[1])
+    o = task["result"]["job"]["options"]
+    assert o["ironing"] == "smooth" and o["iron_spacing_mm"] == 0.1 and o["auto_rotate"] is False
+
+
 def test_rejects_unknown_files(server):
     code, err = call(server, "/api/jobs", "POST", b"hello", {"X-Filename": "notes.txt"})
     assert code == 400 and "3MF" in err["error"]

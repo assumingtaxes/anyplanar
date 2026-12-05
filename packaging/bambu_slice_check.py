@@ -3,7 +3,8 @@ analyse -> prepare -> Bambu Studio command-line slice -> finish -> safety check.
 
     python packaging/bambu_slice_check.py <bambu-studio executable> [model[+iron] ...]
 
-A model ending in "+iron" is made with "Iron the top" on.
+"+grip" or "+smooth" after a model makes it with that ironing, "+align" with the top lines down
+the slope (e.g. data/models/ramp.3mf+smooth+align).
 
 Run by the bambu-studio job in .github/workflows/build-app.yml against the latest Bambu Studio
 release. Exits non-zero, printing Bambu Studio's log, if any model fails.
@@ -82,11 +83,53 @@ def viewer_layers(gcode: str) -> int:
     return n
 
 
+def fall_line_alignment(job, moves) -> str:
+    """Length-weighted share of ironing within 15 deg of the fall line (straight up/down the slope),
+    where the top slopes more than 5 deg."""
+    import numpy as np
+
+    f = job.field()
+    m = [mv for mv in moves if mv.xy_length > 0.05]
+    if not m:
+        return "no lines"
+    x = np.array([0.5 * (mv.x0 + mv.x1) for mv in m])
+    y = np.array([0.5 * (mv.y0 + mv.y1) for mv in m])
+    h = 0.25
+    gx = (f.T_at(x + h, y) - f.T_at(x - h, y)) / (2 * h)
+    gy = (f.T_at(x, y + h) - f.T_at(x, y - h)) / (2 * h)
+    sloped = np.hypot(gx, gy) > np.tan(np.radians(5))
+    if not sloped.any():
+        return "the top is flat"
+    d = np.array([[mv.x1 - mv.x0, mv.y1 - mv.y0] for mv in m])
+    cos = np.abs(d[:, 0] * gx + d[:, 1] * gy) / (np.hypot(d[:, 0], d[:, 1]) * np.hypot(gx, gy) + 1e-12)
+    w = np.array([mv.xy_length for mv in m])
+    share = float((w * (cos > np.cos(np.radians(15))))[sloped].sum() / w[sloped].sum())
+    return f"{100 * share:.0f}% within 15 deg"
+
+
+def top_line_travel(job, gcode: str) -> str:
+    """Which way the topmost layer's top-surface lines are printed: up or down the slope."""
+    from anyplanar.integrations.bambu_studio import TOP_FEATURES
+    from anyplanar.io import gcode as G
+
+    moves = [ln.move for ln in G.parse(gcode) if ln.move is not None]
+    top = [mv for mv in moves if mv.feature in TOP_FEATURES and mv.e > 0 and mv.xy_length > 0]
+    if not top:
+        return "none found"
+    layer = max(mv.layer for mv in top)
+    top = [mv for mv in top if mv.layer == layer]
+    up = sum(mv.xy_length for mv in top if mv.z1 > mv.z0 + 1e-4)
+    down = sum(mv.xy_length for mv in top if mv.z1 < mv.z0 - 1e-4)
+    total = sum(mv.xy_length for mv in top)
+    return f"{100 * up / total:.0f}% printed uphill, {100 * down / total:.0f}% downhill, {total:.0f} mm in all"
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
         return 2
-    exe, models = argv[0], argv[1:] or ["data/models/wave.3mf", "data/models/dome.3mf", "data/models/ramp.3mf+iron"]
+    exe, models = argv[0], argv[1:] or ["data/models/wave.3mf", "data/models/dome.3mf+smooth",
+                                        "data/models/ramp.3mf+grip", "data/models/ramp.3mf+smooth+align"]
     work = Path(os.environ.get("ANYPLANAR_CHECK_DIR") or tempfile.mkdtemp(prefix="anyplanar-bbs-"))
     os.environ["ANYPLANAR_HOME"] = str(work / "home")
     os.environ["ANYPLANAR_OUTPUT"] = str(work / "out")
@@ -99,14 +142,16 @@ def main(argv: list[str]) -> int:
     failed = 0
     for i, m in enumerate(models):
         plate = engine.PLATE_TYPES[i % len(engine.PLATE_TYPES)]
-        path, iron = m.removesuffix("+iron"), m.endswith("+iron")
-        print(f"\n=== {path} ({plate}{', ironing on' if iron else ''})", flush=True)
+        path, *flags = m.split("+")
+        iron = next((f for f in flags if f in ("grip", "smooth")), "off")
+        align = "align" in flags
+        print(f"\n=== {path} ({plate}, ironing {iron}{', top lines down the slope' if align else ''})", flush=True)
         job = engine.Job.create(Path(path))
-        engine.analyze(job, engine.Options(plate_type=plate, iron_top=iron))
+        engine.analyze(job, engine.Options(plate_type=plate, ironing=iron, align_top_lines=align))
         warped = engine.prepare(job)
         t0 = time.time()
         try:
-            sliced = bs.slice_model(app, warped, job.dir, job.options)
+            sliced = bs.slice_model(app, warped, job.dir, job.options, prepared=job.meta["prepared"])
         except bs.SliceError as e:
             failed += 1
             print(f"FAILED to slice: {e}")
@@ -156,14 +201,27 @@ def main(argv: list[str]) -> int:
             print(f"FAILED: the header's max_z_height should be the part's height, {top:.2f} mm")
         print(f"finished -> {out.name}: safety check ok={res['check']['ok']}, "
               f"print time {res.get('print_time')}, {len(names)} files in the 3MF")
-        if iron:
+        prep = job.meta["prepared"]
+        top_log = job.dir / "top_lines.txt"
+        print(f"top shell layers: {prep.get('top_shell_layers')}; fall line {prep.get('fall_line')}; "
+              f"fill direction {prep.get('infill_direction')}; "
+              f"{top_log.read_text().strip() if top_log.exists() else 'top lines not turned'}; "
+              f"finished top lines vs fall line: {res.get('top_lines_vs_fall_line_deg')} deg")
+        if align:
+            print(f"top lines: {top_line_travel(job, gcode)}")
+        if prep.get("top_line_deg") is not None and (res.get("top_lines_vs_fall_line_deg") or 99) > 10:
+            failed += 1
+            print("FAILED: the top lines don't run down the slope")
+        if iron != "off":
             # Bambu Studio irons the squashed model's flat top; bent, it must follow the slope
             ironed = [ln.move for ln in G.parse(gcode) if ln.move is not None and ln.move.feature == "Ironing"
                       and ln.move.e > 0 and ln.move.xy_length > 0]
             z = [mv.z1 for mv in ironed] or [0.0]
-            print(f"ironing: {len(ironed)} printing moves, Z {min(z):.2f} to {max(z):.2f} mm, "
-                  f"{res.get('ironing_lifted_moves')} lifted on slopes")
-            if len(ironed) < 100 or max(z) - min(z) < 0.5 * top or max(z) > top + 0.2:
+            print(f"ironing ({iron}): {len(ironed)} printing moves, Z {min(z):.2f} to {max(z):.2f} mm, "
+                  f"{res.get('ironing_lifted_moves')} lifted on slopes; {res.get('smooth_ironing')}")
+            print(f"line directions vs the fall line: {fall_line_alignment(job, ironed)}")
+            low = 0.5 * top if "ramp" in path else 0.5
+            if len(ironed) < 100 or max(z) - min(z) < low or max(z) > top + 0.2:
                 failed += 1
                 print("FAILED: the ironing pass doesn't follow the curved top")
         if not res["check"]["ok"] or "Metadata/plate_1.gcode" not in names:

@@ -80,13 +80,31 @@ class Options:
     plate_type: str = "Textured PEI Plate"
     infill_percent: int = 15
     supports: bool = False
-    iron_top: bool = False  # slow extra pass that smooths the (curved) top, bent like everything else
+    top_skin_mm: float = 1.0  # thinnest the solid top may get where curved layers are thin
+    # experimental: lay the top surface's lines down the slope where it has one direction
+    align_top_lines: bool = False
+    # ironing the curved top: off | grip (the slicer's pass, bent) | smooth (anyplanar's own
+    # lines along the slope; the iron_* settings below tune it)
+    ironing: str = "off"
+    iron_spacing_mm: float = 0.12
+    iron_flow_percent: float = 10.0
+    iron_speed_mm_s: float = 20.0
+    iron_press_mm: float = 0.05
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "Options":
         d = dict(d or {})
+        if "ironing" not in d and d.get("iron_top"):  # saved by 0.1.5
+            d["ironing"] = "grip"
         known = {k: d[k] for k in cls.__dataclass_fields__ if k in d}
         o = cls(**known)
+        if o.ironing not in IRONING_MODES:
+            o.ironing = "off"
+        for k, (lo, hi) in OPTION_RANGES.items():
+            try:
+                setattr(o, k, float(min(hi, max(lo, float(getattr(o, k))))))
+            except (TypeError, ValueError):
+                setattr(o, k, cls.__dataclass_fields__[k].default)
         if o.safety not in SAFETY_MARGIN_MM:
             o.safety = "careful"
         if o.plate_type not in PLATE_TYPES:
@@ -95,6 +113,12 @@ class Options:
         if o.rotation_deg is not None:
             o.rotation_deg = float(o.rotation_deg) % 360.0
         return o
+
+
+IRONING_MODES = ("off", "grip", "smooth")
+# allowed ranges of the number settings (the app's sliders use the same)
+OPTION_RANGES = {"top_skin_mm": (0.4, 3.0), "iron_spacing_mm": (0.05, 0.3), "iron_flow_percent": (0.0, 30.0),
+                 "iron_speed_mm_s": (5.0, 60.0), "iron_press_mm": (0.0, 0.15)}
 
 
 def defaults() -> dict:
@@ -361,6 +385,40 @@ def preview(job: Job) -> dict:
 # ----------------------------------------------------------------------------------------------
 # prepare (warp)
 # ----------------------------------------------------------------------------------------------
+MAX_TOP_SHELL_LAYERS = 40
+MIN_FALL_LINE_COHERENCE = 0.5  # below this the slopes point too many ways (a dome) to follow one
+
+
+def fall_line(field) -> tuple[float | None, float]:
+    """The curved top's main fall-line direction (deg, mod 180) and how much of the slope runs
+    that way (1: one direction, like a ramp; ~0: every way, like a dome). Weighted by slope; tops
+    flatter than 3 deg don't count."""
+    T = field.target
+    gy, gx = np.gradient(T.z, T.grid.res)
+    slope = np.hypot(gx, gy)
+    w = np.where(np.isfinite(slope) & (slope > math.tan(math.radians(3.0))), slope, 0.0)
+    if w.sum() <= 0:
+        return None, 0.0
+    th = 2.0 * np.arctan2(np.where(w > 0, gy, 0.0), np.where(w > 0, gx, 1.0))
+    c, s = float((w * np.cos(th)).sum()), float((w * np.sin(th)).sum())
+    return math.degrees(0.5 * math.atan2(s, c)) % 180.0, math.hypot(c, s) / float(w.sum())
+
+
+def top_shell_layers(field, skin_mm: float, layer_h: float) -> int:
+    """Solid top layers for the squashed slice, so the top is at least ``skin_mm`` thick where the
+    curved layers are thinnest. Bent layers keep their count but not their thickness: where the
+    top is low (the ramp's low end), layers can be squeezed to a fifth of their slicer height,
+    and five top layers there made a 0.2 mm skin with the infill showing through (first ramp
+    print). At least the vendor profile's count; at most MAX_TOP_SHELL_LAYERS."""
+    from .integrations.bambu_studio import vendor_top_shell_layers
+
+    T = field.target.z[np.isfinite(field.target.z)]
+    base = vendor_top_shell_layers()
+    if T.size == 0 or field.z_top_slicer <= field.z_base:
+        return base
+    j_min = float(np.clip((T.min() - field.z_base) / (field.z_top_slicer - field.z_base), 0.02, 1.0))
+    need = int(math.ceil(skin_mm / (layer_h * j_min) - 1e-6))
+    return int(min(MAX_TOP_SHELL_LAYERS, max(base, need)))
 def prepare(job: Job, progress: Progress = _noop) -> Path:
     if job.meta.get("status") not in ("analyzed", "prepared", "done", "failed") or not (job.dir / "field.npz").exists():
         raise EngineError("Analyse the model first.")
@@ -377,7 +435,20 @@ def prepare(job: Job, progress: Progress = _noop) -> Path:
     b = warped.bounds
     job.meta["prepared"] = {"footprint": [float(b[0, 0]), float(b[0, 1]), float(b[1, 0]), float(b[1, 1])],
                             "slicer_top_z": float(b[1, 2]), "real_top_z": float(mesh.bounds[1, 2]),
-                            "warped": out.name, "time": time.time()}
+                            "warped": out.name, "time": time.time(),
+                            "top_shell_layers": top_shell_layers(field, job.options.top_skin_mm,
+                                                                 d["nominal_layer_height_mm"])}
+    fall, coherence = fall_line(field)
+    job.meta["prepared"]["fall_line"] = {"deg": None if fall is None else round(fall, 1),
+                                         "coherence": round(coherence, 2)}
+    if job.options.align_top_lines and fall is not None and coherence >= MIN_FALL_LINE_COHERENCE:
+        # solid fill turns 90 deg every layer (FillBase::_layer_angle in Bambu Studio and
+        # PrusaSlicer), so the topmost layer's parity decides the fill direction to ask for;
+        # slice_model measures the result and corrects it if a slicer does otherwise
+        h, h0 = d["nominal_layer_height_mm"], d["first_layer_height_mm"]
+        top_index = int(round((float(b[1, 2]) - h0) / h))
+        job.meta["prepared"]["top_line_deg"] = round(fall, 1)
+        job.meta["prepared"]["infill_direction"] = round((fall - 90.0 * (top_index % 2)) % 180.0, 1)
     job.meta["status"] = "prepared"
     job.save()
     progress("plan", 1.0, "Done")
@@ -508,10 +579,12 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
     if "prepared" not in job.meta:
         raise EngineError("This job hasn't been prepared for slicing yet.")
     d = defaults()
+    fil = filament()
     options = job.options
     prep = job.meta["prepared"]
     progress("finish", 0.05, "Reading the sliced file")
     lines = G.parse(text)
+    top_vs_fall = _top_lines_vs_fall_line(lines, prep)  # bending doesn't move anything in XY
     ob = outline_bbox(lines)
     if ob is None:
         raise EngineError("The sliced file contains no part (no walls found).")
@@ -544,13 +617,20 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
                               max_frac=d["zaa"]["max_offset_fraction_of_layer"], min_dz=d["zaa"]["min_z_offset_mm"])
         polished = sum(1 for ln in lines if ln.modified) - before
     ironing_moves = sum(1 for ln in lines if ironing.is_ironing(ln))
-    ironing_lifted = 0
-    if ironing_moves:
+    ironing_lifted, smooth = 0, None
+    tip_r = head_model(options.safety).tip_flat_radius
+    if ironing_moves and options.ironing == "smooth":
+        progress("finish", 0.6, "Ironing the curved top along its slopes")
+        cfg = ironing.SmoothSettings(spacing=options.iron_spacing_mm, flow=options.iron_flow_percent / 100.0,
+                                     speed=options.iron_speed_mm_s, press=options.iron_press_mm,
+                                     layer_h=d["nominal_layer_height_mm"], filament_d=fil["diameter_mm"],
+                                     retract=_retraction(text))
+        lines, smooth = ironing.smooth_ironing(lines, tip_r, surface=lambda x, y: field.T_at(x, y), cfg=cfg)
+        ironing_moves = smooth["moves"]
+    elif ironing_moves:  # grip, or a file the user sliced with ironing on
         progress("finish", 0.6, "Ironing the curved top")
-        lines, ironing_lifted = ironing.lift_ironing(lines, head_model(options.safety).tip_flat_radius,
-                                                     press=d["ironing"]["max_press_mm"])
+        lines, ironing_lifted = ironing.lift_ironing(lines, tip_r, press=d["ironing"]["max_press_mm"])
     progress("finish", 0.65, "Limiting Z speed and flow")
-    fil = filament()
     lines = limit_program(lines, vz_max=d["speeds_mm_s"]["z_max"], max_vol_speed=fil["max_volumetric_speed_mm3_s"])
     progress("check", 0.7, "Safety check: making sure the print head never touches the part")
     chk = check_program(lines, head_model(options.safety), expected_max_z=prep["real_top_z"],
@@ -560,9 +640,32 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
     progress("package", 0.9, "Writing the print file")
     out = G.emit(lines)
     report = {"offset_mm": [round(dx, 2), round(dy, 2)], "polished_moves": polished, "check": chk.as_dict(),
+              "top_lines_vs_fall_line_deg": top_vs_fall,
               "bent_moves": sum(1 for ln in lines if ln.modified),
-              "ironing_moves": ironing_moves, "ironing_lifted_moves": ironing_lifted}
+              "ironing_moves": ironing_moves, "ironing_lifted_moves": ironing_lifted, "ironing": options.ironing}
+    if smooth is not None:
+        report["smooth_ironing"] = smooth
     return out, report
+
+
+def _top_lines_vs_fall_line(lines: list[G.Line], prep: dict) -> float | None:
+    """How far (deg) the topmost layer's lines run from the fall line, when the top has one."""
+    from .integrations.bambu_studio import angle_between, line_direction
+
+    fl = (prep.get("fall_line") or {})
+    if fl.get("deg") is None or fl.get("coherence", 0) < MIN_FALL_LINE_COHERENCE:
+        return None
+    got = line_direction([ln.move for ln in lines if ln.move is not None])
+    return None if got is None else round(angle_between(got[0], fl["deg"]), 1)
+
+
+_RETRACT_RE = re.compile(r"^;\s*retract(?:ion)?_length\s*=\s*([\d.]+)", re.MULTILINE)
+
+
+def _retraction(text: str) -> float:
+    """The slicer's retraction length (mm of filament), from its settings block."""
+    m = _RETRACT_RE.search(text)
+    return float(m.group(1)) if m else 0.8
 
 
 _TIME_RE = re.compile(r";\s*(?:model printing time|estimated printing time \(normal mode\)|total estimated time)"
@@ -614,7 +717,13 @@ def finish(job: Job, sliced: str | Path, out_dir: Path | None = None, progress: 
         job.meta.update({"status": "failed", "error": str(e)})
         job.save()
         raise
-    report.update({"output": str(out), "print_time": _print_time(text), "time": time.time()})
+    t = _print_time(text)
+    sm = report.get("smooth_ironing")
+    if t and sm:  # the slicer's estimate counts its own ironing, not anyplanar's
+        extra = round((sm["time_s"] - sm["slicer_time_s"]) / 60.0)
+        if extra:
+            t = f"{t} {'+' if extra > 0 else '−'} {abs(extra)} min ironing"
+    report.update({"output": str(out), "print_time": t, "time": time.time()})
     job.meta.update({"status": "done", "result": report})
     job.meta.pop("error", None)
     job.save()

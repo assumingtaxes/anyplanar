@@ -97,9 +97,17 @@ boundaries in slicer space), identity below z_b so the first layers and the bed 
    T-junctions); repeat until no edge is too long.
 2. **Warp** vertices z → z′. 3MF written in slicer space.
 3. **Slice** with the stock profile + overrides: arc fitting OFF (G2/G3 cannot be unwarped exactly),
-   `top_shell_layers` ≥ 4 so the skin is thick enough after thinning, monotonic top lines, Z hop type
-   "Normal Lift". Ironing is OFF unless the app's *Iron the top* is on; then it is `top` (every top
-   surface), with Bambu Studio's own ironing settings (10 % flow, lines 0.15 mm apart, 30 mm/s).
+   monotonic top lines, Z hop type "Normal Lift". `top_shell_layers` = ⌈skin / (h · J_min)⌉, at least
+   the vendor's 5 and at most 40: the band keeps its layer count but layers thin to J·h, so the
+   top's real thickness is k·h·J, thinnest where the target top is lowest (`engine.top_shell_layers`,
+   skin 1 mm by default; the ramp: J_min 0.18, k = 29). Ironing is OFF unless the app's *Iron the
+   top* is Grip or Smooth; then it is `top` (every top surface), with Bambu Studio's own ironing
+   settings (10 % flow, lines 0.15 mm apart, 30 mm/s). With *Top lines down the slope* and a top
+   whose slope runs mostly one way (slope-weighted coherence of the doubled gradient angle ≥ 0.5),
+   `infill_direction` is set so the topmost layer's lines run along the fall line: solid fill turns
+   90° every layer (`FillBase::_layer_angle`), so it is the fall line minus 90° for an odd top
+   layer. The sliced top is measured and, if it is more than 10° off, sliced once more with the
+   difference (`bambu_studio.slice_model`).
 4. **Unwarp** each move: resample to ≤ `max_seg` (0.5 mm), map every point z′ → z, and scale E by J at the
    segment midpoint (relative E). Moves entirely below z_b are untouched. Ironing keeps the slicer's E
    (J = 1): it only fills the top's fine gaps, which don't get deeper where the layers under it are
@@ -114,7 +122,30 @@ boundaries in slicer space), identity below z_b so the first layers and the bed 
    the top layer's own height as usual; nothing is ever lowered. Measured on the samples (PrusaSlicer
    stand-in): the ramp's ironing is lifted 0.01 mm typically, at most 0.06 mm; the dome's steeper rim
    at most 0.13 mm. Ironing presses less on steeper slopes (the downhill side of the flat is up to
-   2r·tan(slope) above the surface), so it helps most on gentle tops.
+   2r·tan(slope) above the surface), so it helps most on gentle tops. That is *Grip*.
+
+   A level flat moving *across* a slope leaves a step at every line: points between lines are last
+   touched by the line just below them, whose flat is lower, so the top becomes terraces
+   spacing·tan(slope)·sin(φ) high, φ the angle between the lines and the fall line (0.15 mm ×
+   tan 14° × sin 60° ≈ 0.03 mm on the first ramp print, at 0.15 mm pitch: "sandpaper"). Moving
+   *along* the fall line, every point is passed by the uphill edge at the same depth, and adjacent
+   lines differ only by (r − √(r² − (s/2)²))·tan(slope) ≈ 0.002 mm.
+
+   *Smooth* (`smooth_ironing`): for each run of the slicer's ironing (first to last printing ironing
+   move within one layer), the area it covered (its lines on a 0.05 mm grid, gaps closed) is ironed
+   again with anyplanar's own lines. The fall line comes from the layer field's target top on a
+   0.5 mm grid; cells are put into 8 direction classes (22.5° apart; a slope-weighted 3 × 3
+   majority keeps patches from splintering; flat cells join the main class) and each class is ironed
+   with straight lines at its slope-weighted mean fall-line angle, back and forth, `spacing` apart,
+   in 0.25 mm pieces. Each point is at max(printed height under the opening, printed height under
+   the flat − press), so on flat tops it irons at the top's own height and on slopes the uphill
+   edge presses `press`. Printed heights count each bead as 0.42 mm wide. Flow per area is
+   flow × layer height, like the slicer's. Where the slope holds the opening above the surface,
+   plastic would come out unpressed on uphill strokes (the touching edge is ahead of the opening),
+   so it is all laid on the downhill strokes, where the touching edge trails and smooths it in.
+   Neighbouring lines are joined by an ironing turn; other jumps lift by 0.4 mm over the printed
+   top (retracting when longer than 2 mm). The run ends where the slicer's ended, with its feed
+   rate, so its wipe and retraction carry on unchanged.
 5. **Travel**: v0 relies on the slicer's z-hop (in slicer space, unwarped to real space) — adequate for the
    test parts; M3 replaces it with `Z_safe` from §2.2 along the travel path (+ clearance margin).
 

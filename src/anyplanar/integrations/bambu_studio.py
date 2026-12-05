@@ -20,6 +20,7 @@ None of this has been run against a real Bambu Studio install yet (see docs/09-a
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shlex
@@ -132,26 +133,39 @@ def _vendor(kind: str) -> dict:
     return json.loads((paths.data_dir() / "vendor" / "bambustudio" / "flattened" / f"{kind}.json").read_text())
 
 
-def process_overrides(options) -> dict[str, str]:
-    """Settings for the squashed-model slice, as Bambu Studio string values."""
+def vendor_top_shell_layers() -> int:
+    return int(_vendor("process").get("top_shell_layers", "5"))
+
+
+def process_overrides(options, prepared: dict | None = None) -> dict[str, str]:
+    """Settings for the squashed-model slice, as Bambu Studio string values. ``prepared`` is the
+    job's ``meta["prepared"]``: the solid top layers for the thinnest curved layers
+    (engine.top_shell_layers) and the fill direction that lays the top lines down the slope."""
     from ..engine import defaults
 
-    proc = _vendor("process")
+    prepared = prepared or {}
     o = {k: str(v) for k, v in defaults()["slicer_overrides_for_warped_slice"].items() if not k.startswith("_")}
     # never fewer top layers than the vendor profile: the skin gets thinner where layers are bent
-    if int(proc.get("top_shell_layers", "5")) >= int(o.get("top_shell_layers", "4")):
+    want = max(int(o.get("top_shell_layers", "4")), int(prepared.get("top_shell_layers") or 0))
+    if vendor_top_shell_layers() >= want:
         o.pop("top_shell_layers", None)
+    else:
+        o["top_shell_layers"] = str(want)
+    if prepared.get("infill_direction") is not None:
+        o["infill_direction"] = f"{float(prepared['infill_direction']):g}"
     o["sparse_infill_density"] = f"{int(options.infill_percent)}%"
     o["enable_support"] = "1" if options.supports else "0"
-    if getattr(options, "iron_top", False):
-        o["ironing_type"] = "top"  # every top surface; bending puts the pass on the curved top
+    if getattr(options, "ironing", "off") != "off":
+        # every top surface; bending puts the pass on the curved top (smooth: anyplanar then
+        # replaces it with its own lines over the same area)
+        o["ironing_type"] = "top"
     return o
 
 
-def write_profiles(folder: Path, options) -> tuple[Path, Path, Path]:
+def write_profiles(folder: Path, options, prepared: dict | None = None) -> tuple[Path, Path, Path]:
     folder.mkdir(parents=True, exist_ok=True)
     machine, process, fil = _vendor("machine"), _vendor("process"), _vendor("filament")
-    process.update(process_overrides(options))
+    process.update(process_overrides(options, prepared))
     out = []
     for name, data in (("machine", machine), ("process", process), ("filament", fil)):
         p = folder / f"{name}.json"
@@ -223,15 +237,20 @@ def _popen_kwargs() -> dict:
 
 
 def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Path, Path, Path],
-                  plate_type: str, iron: bool = False) -> tuple[list[str], Path]:
+                  plate_type: str, iron: bool = False, prepared: dict | None = None) -> tuple[list[str], Path]:
     machine, process, fil = profiles
     if app.kind == "prusa":
         out = outdir / "sliced.gcode"
         ini = paths.data_dir() / "process" / "prusaslicer_p1s_like.ini"
         # ironing like Bambu Studio's defaults (10 % flow, 0.15 mm apart, 30 mm/s)
-        iron_args = ["--ironing", "--ironing-type", "top", "--ironing-flowrate", "10%",
-                     "--ironing-spacing", "0.15", "--ironing-speed", "30"] if iron else []
-        return app.cmd + ["--export-gcode", "--load", str(ini)] + iron_args + ["--output", str(out), str(model)], out
+        extra = ["--ironing", "--ironing-type", "top", "--ironing-flowrate", "10%",
+                 "--ironing-spacing", "0.15", "--ironing-speed", "30"] if iron else []
+        prepared = prepared or {}
+        if prepared.get("top_shell_layers"):
+            extra += ["--top-solid-layers", str(max(int(prepared["top_shell_layers"]), vendor_top_shell_layers()))]
+        if prepared.get("infill_direction") is not None:
+            extra += ["--fill-angle", f"{float(prepared['infill_direction']):g}"]
+        return app.cmd + ["--export-gcode", "--load", str(ini)] + extra + ["--output", str(out), str(model)], out
     out = outdir / "sliced.gcode.3mf"
     # --min-save leaves the (squashed) model out of the 3MF, like Bambu Studio's own "Export plate
     # sliced file". Bambu Studio opens a 3MF without a model straight on Preview with its G-code,
@@ -244,16 +263,76 @@ def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Pat
     return cmd, out
 
 
+TOP_FEATURES = {"Top surface", "Top solid infill"}
+
+
+def top_line_direction(sliced: Path) -> tuple[float, float] | None:
+    """Direction (deg, mod 180) of the topmost layer's top-surface lines in a sliced file, and how
+    consistently they run that way (1 = all parallel)."""
+    from ..io import bambu, gcode as G
+
+    sliced = Path(sliced)
+    if sliced.name.lower().endswith(".3mf"):
+        plates = bambu.list_plates(sliced)
+        if not plates:
+            return None
+        text = bambu.read_plate_gcode(sliced, plates[0])
+    else:
+        text = sliced.read_text(encoding="utf-8", errors="replace")
+    return line_direction([ln.move for ln in G.parse(text) if ln.move is not None])
+
+
+def line_direction(moves) -> tuple[float, float] | None:
+    top = [m for m in moves if m.feature in TOP_FEATURES and m.e > 0 and m.xy_length > 1.0]
+    if not top:
+        return None
+    layer = max(m.layer for m in top)
+    top = [m for m in top if m.layer == layer]
+    w = [m.xy_length for m in top]
+    a = [2 * math.atan2(m.y1 - m.y0, m.x1 - m.x0) for m in top]
+    c, s = sum(wi * math.cos(ai) for wi, ai in zip(w, a)), sum(wi * math.sin(ai) for wi, ai in zip(w, a))
+    return math.degrees(0.5 * math.atan2(s, c)) % 180.0, math.hypot(c, s) / sum(w)
+
+
+def angle_between(a: float, b: float) -> float:
+    """Angle between two line directions in degrees (0-90)."""
+    d = abs(a - b) % 180.0
+    return min(d, 180.0 - d)
+
+
 def slice_model(app: SlicerApp, model: Path, workdir: Path, options, progress=None,
-                timeout: float = 1800) -> Path:
-    """Slice ``model`` in the background and return the sliced file (.gcode.3mf or .gcode)."""
+                timeout: float = 1800, prepared: dict | None = None) -> Path:
+    """Slice ``model`` in the background and return the sliced file (.gcode.3mf or .gcode).
+    ``prepared``: the job's ``meta["prepared"]`` (top layers, fill direction).
+
+    When the top lines should run down the slope (``prepared["top_line_deg"]``), the sliced top
+    is measured, and sliced once more with the fill direction corrected if it came out more than
+    10 deg off: slicers turn solid fill 90 deg every layer, and their angle conventions differ."""
+    prepared = dict(prepared or {})
+    out = _slice_once(app, model, workdir, options, progress, timeout, prepared)
+    want = prepared.get("top_line_deg")
+    if want is None or prepared.get("infill_direction") is None:
+        return out
+    got = top_line_direction(out)
+    log = workdir / "top_lines.txt"
+    if got is None or got[1] < 0.9 or angle_between(got[0], want) <= 10.0:
+        log.write_text(f"wanted {want:.1f} deg, sliced {got and round(got[0], 1)} deg (coherence {got and round(got[1], 2)})\n")
+        return out
+    first = float(prepared["infill_direction"])
+    prepared["infill_direction"] = round((first + want - got[0]) % 180.0, 1)
+    log.write_text(f"wanted {want:.1f} deg, sliced {got[0]:.1f} deg with fill direction {first:g}; "
+                   f"slicing again with {prepared['infill_direction']:g}\n")
+    return _slice_once(app, model, workdir, options, progress, timeout, prepared)
+
+
+def _slice_once(app, model, workdir, options, progress, timeout, prepared) -> Path:
     outdir = workdir / "slice"
     if outdir.exists():
         shutil.rmtree(outdir)
     outdir.mkdir(parents=True)
-    profiles = write_profiles(workdir / "profiles", options)
+    profiles = write_profiles(workdir / "profiles", options, prepared)
     cmd, out = slice_command(app, model, outdir, profiles, options.plate_type,
-                             iron=getattr(options, "iron_top", False))
+                             iron=getattr(options, "ironing", "off") != "off", prepared=prepared)
     (workdir / "slice_command.txt").write_text(" ".join(shlex.quote(c) for c in cmd))
     log = open(workdir / "slice_log.txt", "w", encoding="utf-8", errors="replace")
     t0 = time.time()
@@ -331,9 +410,9 @@ def hook_command(job_dir: Path) -> str:
     return f'"{exe}" -m anyplanar.postprocess --job "{job_dir}"'
 
 
-def project_settings(options, hook: str) -> dict:
+def project_settings(options, hook: str, prepared: dict | None = None) -> dict:
     machine, process, fil = _vendor("machine"), _vendor("process"), _vendor("filament")
-    process.update(process_overrides(options))
+    process.update(process_overrides(options, prepared))
     cfg: dict = {}
     for d in (machine, process, fil):
         cfg.update({k: v for k, v in d.items() if k not in ("type", "name", "from", "inherits", "instantiation")})
@@ -379,7 +458,7 @@ def make_project(job, out: Path) -> Path:
     warped = load_3mf(job.dir / "warped.3mf", merge=True)
     name = f"{job.name} (smoothed by anyplanar)"
     warped.name = name
-    cfg = project_settings(job.options, hook_command(job.dir))
+    cfg = project_settings(job.options, hook_command(job.dir), job.meta.get("prepared"))
     save_3mf(out, warped,
              metadata={"Application": "BambuStudio-02.00.00.00", "BambuStudio:3mfVersion": "1",
                        "Title": name, "Description": "Made by anyplanar. The top looks squashed on purpose: "

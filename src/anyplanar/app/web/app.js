@@ -246,8 +246,10 @@ function renderReview() {
         <label class="switch"><input type="checkbox" data-opt="polish_edges" ${o.polish_edges ? 'checked' : ''} aria-label="Polish steep edges"><i></i></label>
       </div>
       <div class="opt">
-        <div class="opt-text"><b>Iron the top</b><small>A slow extra pass that makes the curved top even smoother. Adds print time.</small></div>
-        <label class="switch"><input type="checkbox" data-opt="iron_top" ${o.iron_top ? 'checked' : ''} aria-label="Iron the top"><i></i></label>
+        <div class="opt-text"><b>Iron the top</b><small>${IRONING_HELP[o.ironing] || IRONING_HELP.off}</small></div>
+        <div class="seg" role="group" aria-label="Iron the top">
+          ${['off', 'grip', 'smooth'].map((m) => `<button type="button" data-ironing="${m}" class="${o.ironing === m ? 'on' : ''}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}
+        </div>
       </div>
       <div class="opt">
         <div class="opt-text"><b>Plate</b></div>
@@ -264,6 +266,32 @@ function renderReview() {
             <div class="opt-text"><b>Supports</b><small>For overhangs underneath the part.</small></div>
             <label class="switch"><input type="checkbox" data-opt="supports" ${o.supports ? 'checked' : ''} aria-label="Supports"><i></i></label>
           </div>
+          <div class="opt">
+            <div class="opt-text"><b>Top skin</b><small>Solid top at least this thick, even where curved layers are thin.</small></div>
+            ${slider('top_skin_mm', o.top_skin_mm, 0.4, 3, 0.1, ' mm', 'Top skin')}
+          </div>
+          <div class="opt">
+            <div class="opt-text"><b>Top lines down the slope</b><small>Experimental. Lays the top layer's lines straight down a slope (ramps, waves) instead of across it.</small></div>
+            <label class="switch"><input type="checkbox" data-opt="align_top_lines" ${o.align_top_lines ? 'checked' : ''} aria-label="Top lines down the slope"><i></i></label>
+          </div>
+          ${o.ironing === 'smooth' ? `<div class="group-title">Smooth ironing</div>
+          <div class="opt">
+            <div class="opt-text"><b>Line spacing</b><small>Closer lines: smoother, slower.</small></div>
+            ${slider('iron_spacing_mm', o.iron_spacing_mm, 0.05, 0.3, 0.01, ' mm', 'Line spacing')}
+          </div>
+          <div class="opt">
+            <div class="opt-text"><b>Flow</b><small>Plastic that fills the fine gaps. Too much leaves ridges.</small></div>
+            ${slider('iron_flow_percent', o.iron_flow_percent, 0, 30, 1, '%', 'Flow')}
+          </div>
+          <div class="opt">
+            <div class="opt-text"><b>Speed</b><small>Slower melts the surface more.</small></div>
+            ${slider('iron_speed_mm_s', o.iron_speed_mm_s, 5, 60, 1, ' mm/s', 'Speed')}
+          </div>
+          <div class="opt">
+            <div class="opt-text"><b>Press</b><small>How far the nozzle edge presses into the top on slopes.</small></div>
+            ${slider('iron_press_mm', o.iron_press_mm, 0, 0.15, 0.01, ' mm', 'Press')}
+          </div>` : ''}
+          <div class="opt-note">New models start with the settings you used last. <button type="button" class="link" data-action="reset-options">Reset to defaults</button></div>
         </div>
       </details>
     </div>
@@ -279,6 +307,17 @@ function renderReview() {
     </div>`;
 }
 
+const IRONING_HELP = {
+  off: 'A slow extra pass over the curved top. Adds print time.',
+  grip: 'Bambu Studio\'s ironing, bent onto the curve: flatter, with a fine grippy texture.',
+  smooth: 'anyplanar\'s own ironing, straight up and down the slopes: the smoothest top.',
+};
+
+function slider(key, value, min, max, step, unit, label) {
+  const shown = Number(value).toFixed(step < 0.1 ? 2 : step < 1 ? 1 : 0);
+  return `<div class="infill"><input type="range" min="${min}" max="${max}" step="${step}" value="${value}" data-opt="${key}" data-unit="${unit}" aria-label="${label}"><output>${shown}${unit}</output></div>`;
+}
+
 async function onOptionChange(key, value) {
   if (key === 'safety' || key === 'auto_rotate') {
     await analyze({ [key]: value });
@@ -286,6 +325,14 @@ async function onOptionChange(key, value) {
   }
   try {
     S.job = await api(`/api/jobs/${S.job.id}/options`, { method: 'POST', json: { [key]: value } });
+    if (key === 'ironing') {  // its help text and the Smooth settings change with it
+      const open = $('#panel details.more')?.open;
+      const top = $('#panel').scrollTop;
+      renderReview();
+      const more = $('#panel details.more');
+      if (more && open) more.open = true;
+      $('#panel').scrollTop = top;
+    }
   } catch (e) { toast(e.message); }
 }
 
@@ -531,6 +578,10 @@ async function action(name) {
       case 'make': return make();
       case 'manual': return openManual();
       case 'settings': return openSettings();
+      case 'reset-options': {  // back to anyplanar's defaults (keeps this model's rotation)
+        const { rotation_deg, ...d } = S.status.defaults;
+        return analyze(d);
+      }
       case 'home': S.job = null; S.paths = null; showScreen('start'); refreshStatus().catch(() => {}); return;
       case 'back-review':
         if (S.paths) setViewTabs(false);
@@ -592,6 +643,8 @@ function wire() {
     if (a && !a.disabled) { e.preventDefault(); action(a.dataset.action); return; }
     const s = e.target.closest('[data-safety]');
     if (s && !s.classList.contains('on')) onOptionChange('safety', s.dataset.safety);
+    const ir = e.target.closest('[data-ironing]');
+    if (ir && !ir.classList.contains('on')) onOptionChange('ironing', ir.dataset.ironing);
   });
   panel.addEventListener('change', (e) => {
     const k = e.target.dataset.opt;
@@ -601,6 +654,10 @@ function wire() {
   });
   panel.addEventListener('input', (e) => {
     if (e.target.dataset.opt === 'infill_percent') e.target.nextElementSibling.textContent = `${e.target.value}%`;
+    else if (e.target.type === 'range' && e.target.dataset.unit !== undefined) {
+      const st = Number(e.target.step);
+      e.target.nextElementSibling.textContent = `${Number(e.target.value).toFixed(st < 0.1 ? 2 : st < 1 ? 1 : 0)}${e.target.dataset.unit}`;
+    }
   });
 
   // drag & drop anywhere in the window

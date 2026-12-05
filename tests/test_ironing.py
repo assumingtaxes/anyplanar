@@ -2,6 +2,7 @@
 rest of its layer, keeps the slicer's (small) flow, and is lifted on slopes just enough that the
 nozzle's flat tip doesn't dig its uphill edge into the printed top."""
 
+import math
 import shutil
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 from anyplanar import engine
 from anyplanar.integrations import bambu_studio as bs
 from anyplanar.io import gcode as G
-from anyplanar.toolpath.ironing import lift_ironing
+from anyplanar.toolpath.ironing import SmoothSettings, ironing_runs, lift_ironing, smooth_ironing
 
 R = 0.3  # flat of the P1S nozzle tip (data/toolheads/bambu_p1s_stock.json)
 PRESS = 0.05
@@ -73,9 +74,9 @@ def test_ironing_is_never_lowered_and_only_sees_what_is_printed_before_it():
     assert raised == 0
 
 
-def test_iron_top_option_turns_on_slicer_ironing(tmp_path):
-    for on, want in ((False, "no ironing"), (True, "top")):
-        assert bs.process_overrides(engine.Options(iron_top=on))["ironing_type"] == want
+def test_ironing_option_turns_on_slicer_ironing(tmp_path):
+    for mode, want in (("off", "no ironing"), ("grip", "top"), ("smooth", "top")):
+        assert bs.process_overrides(engine.Options(ironing=mode))["ironing_type"] == want
     app = bs.SlicerApp("prusa", ["prusa-slicer"], "prusa-slicer")
     profiles = (tmp_path / "m.json", tmp_path / "p.json", tmp_path / "f.json")
     off, _ = bs.slice_command(app, tmp_path / "w.3mf", tmp_path, profiles, "Cool Plate")
@@ -83,14 +84,73 @@ def test_iron_top_option_turns_on_slicer_ironing(tmp_path):
     assert "--ironing" not in off and on[on.index("--ironing-type") + 1] == "top"
 
 
-@pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
-def test_ramp_is_ironed_along_its_slope(tmp_path, monkeypatch):
+def test_options_from_older_versions_and_out_of_range_values():
+    assert engine.Options.from_dict({"iron_top": True}).ironing == "grip"  # saved by 0.1.5
+    o = engine.Options.from_dict({"ironing": "mirror", "iron_spacing_mm": 5, "iron_press_mm": -1, "top_skin_mm": "x"})
+    assert o.ironing == "off" and o.iron_spacing_mm == 0.3 and o.iron_press_mm == 0.0 and o.top_skin_mm == 1.0
+
+
+def _slicer_ironing(slope, z0=5.0):
+    """The slicer's flat ironing, bent: lines along Y (across a slope that rises along X)."""
+    out, k = [], 0
+    for x in np.arange(101.0, 109.01, 0.15):
+        ys = (101.0, 109.0) if k % 2 == 0 else (109.0, 101.0)
+        z = _surface(x, slope, z0)
+        out.append(G.Line("", G.Move(x, ys[0], z, x, ys[1], z, e=0.01, f=1800, feature="Ironing", layer=0),
+                          modified=True))
+        k += 1
+    return out
+
+
+def test_smooth_ironing_runs_down_the_slope_over_the_same_area():
+    slope = 0.3
+    before = [G.Line("; FEATURE: Ironing")]
+    prog = _top(slope) + before + _slicer_ironing(slope) + [G.Line("; CHANGE_LAYER")]
+    assert ironing_runs(prog) == [(len(_top(slope)) + 1, len(prog) - 2)]
+    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=20, press=PRESS)
+    out, info = smooth_ironing(prog, R, surface=lambda x, y: _surface(x, slope), cfg=cfg)
+    assert info["runs"] == 1 and info["moves"] > 0
+    iron = [m for m in _ironing(out) if m.f == cfg.speed * 60 and m.xy_length > 0.05]  # not travel
+    # along the fall line (X), covering the same area
+    along = sum(m.xy_length for m in iron if abs(m.y1 - m.y0) < 0.02 * m.xy_length)
+    assert along > 0.95 * sum(m.xy_length for m in iron)
+    ys = sorted({round(m.y0, 3) for m in iron})
+    assert ys[0] < 101.2 and ys[-1] > 108.8 and np.diff(ys).max() < 0.13
+    xs = [v for m in iron for v in (m.x0, m.x1)]
+    assert min(xs) < 101.1 and max(xs) > 108.9
+    # on the top: the flat's uphill edge presses PRESS, its centre stays above the surface
+    x = np.array([m.x1 for m in iron])
+    z = np.array([m.z1 for m in iron])
+    assert (z >= _surface(x + R, slope) - PRESS - 0.04).all()
+    assert (z <= _surface(x, slope) + R * slope).all()
+    # the slicer's amount of plastic per area (flow x layer height), all of it laid going downhill:
+    # the nozzle is held off this slope, and only a downhill stroke smooths what it lays
+    e = sum(m.e for m in iron) * math.pi * 0.875 ** 2
+    assert e / (sum(m.xy_length for m in iron) * cfg.spacing) == pytest.approx(cfg.flow * cfg.layer_h, rel=0.03)
+    assert all(m.e == 0 for m in iron if m.z1 > m.z0 + 0.01)
+    # it starts where the slicer's ironing started and ends where it ended
+    moves = [ln.move for ln in out if ln.move is not None]
+    first = next(i for i, m in enumerate(moves) if m.feature == "Ironing")
+    src = _slicer_ironing(slope)
+    assert (moves[first].x0, moves[first].y0) == (src[0].move.x0, src[0].move.y0)
+    assert (moves[-1].x1, moves[-1].y1) == (src[-1].move.x1, src[-1].move.y1)
+    assert moves[-1].f == src[-1].move.f
+    assert out[-1].raw == "; CHANGE_LAYER" and before[0] in out
+
+
+def _ramp(tmp_path, monkeypatch, **opts):
     monkeypatch.setenv("ANYPLANAR_HOME", str(tmp_path / "home"))
     job = engine.Job.create(Path("data/models/ramp.3mf"))
-    engine.analyze(job, engine.Options(iron_top=True))
+    engine.analyze(job, engine.Options(**opts))
     engine.prepare(job)
     app = bs.SlicerApp("prusa", [shutil.which("prusa-slicer")], "prusa-slicer")
-    src = bs.slice_model(app, job.dir / "warped.3mf", job.dir, job.options).read_text()
+    return job, bs.slice_model(app, job.dir / "warped.3mf", job.dir, job.options,
+                               prepared=job.meta["prepared"]).read_text()
+
+
+@pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
+def test_ramp_is_ironed_along_its_slope(tmp_path, monkeypatch):
+    job, src = _ramp(tmp_path, monkeypatch, ironing="grip", align_top_lines=False)
     text, report = engine.finish_text(job, src)
     assert report["check"]["ok"], report["check"]["problems"]
     assert report["ironing_moves"] > 0
@@ -111,3 +171,53 @@ def test_ramp_is_ironed_along_its_slope(tmp_path, monkeypatch):
 
     # ironing keeps the slicer's flow (it isn't scaled with the thicker or thinner layers below)
     assert per_mm(bent) == pytest.approx(per_mm(flat), rel=0.03)
+
+
+@pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
+def test_ramp_smooth_top_lines_and_ironing_run_down_the_slope(tmp_path, monkeypatch):
+    job, src = _ramp(tmp_path, monkeypatch, ironing="smooth", align_top_lines=True)
+    prep = job.meta["prepared"]
+    assert prep["fall_line"]["coherence"] > 0.9 and prep["top_line_deg"] is not None
+    text, report = engine.finish_text(job, src)
+    assert report["check"]["ok"], report["check"]["problems"]
+    assert report["top_lines_vs_fall_line_deg"] <= 10  # the top layer's lines run down the slope
+    fall = math.radians(prep["fall_line"]["deg"])
+    iron = [ln.move for ln in G.parse(text) if ln.move is not None and ln.move.feature == "Ironing"
+            and ln.move.e > 0 and ln.move.xy_length > 0.1]
+    w = np.array([m.xy_length for m in iron])
+    cos = np.abs([((m.x1 - m.x0) * math.cos(fall) + (m.y1 - m.y0) * math.sin(fall)) / m.xy_length for m in iron])
+    assert (w * (cos > math.cos(math.radians(15)))).sum() > 0.9 * w.sum()
+    z = np.array([m.z1 for m in iron])
+    top = prep["real_top_z"]
+    assert z.max() < top + 0.2 and z.max() - z.min() > 0.5 * top
+
+
+@pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
+def test_ramp_top_skin_is_thick_where_the_layers_are_thin(tmp_path, monkeypatch):
+    # The ramp's low end is 2 mm high: its curved layers are squeezed to 0.035 mm, and the first
+    # print showed the infill through the 5-layer top there.
+    job, src = _ramp(tmp_path, monkeypatch)
+    k = job.meta["prepared"]["top_shell_layers"]
+    f = job.field()
+    j_min = (np.nanmin(f.target.z) - f.z_base) / (f.z_top_slicer - f.z_base)
+    assert k * 0.2 * j_min >= 1.0 - 1e-6 and k <= engine.MAX_TOP_SHELL_LAYERS
+    layers = {ln.move.layer for ln in G.parse(src) if ln.move is not None
+              and ln.move.feature in ("Solid infill", "Top solid infill") and ln.move.e > 0}
+    assert len(layers) >= k  # PrusaSlicer got the count
+
+
+@pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
+def test_a_wrong_fill_direction_guess_is_measured_and_sliced_again(tmp_path, monkeypatch):
+    # Bambu Studio's angle convention is only known from its source: if the top lines come out
+    # the wrong way, slice_model measures them and slices once more with the difference.
+    monkeypatch.setenv("ANYPLANAR_HOME", str(tmp_path / "home"))
+    job = engine.Job.create(Path("data/models/ramp.3mf"))
+    engine.analyze(job, engine.Options(align_top_lines=True))
+    engine.prepare(job)
+    prep = dict(job.meta["prepared"])
+    prep["infill_direction"] = (prep["infill_direction"] + 90.0) % 180.0
+    app = bs.SlicerApp("prusa", [shutil.which("prusa-slicer")], "prusa-slicer")
+    out = bs.slice_model(app, job.dir / "warped.3mf", job.dir, job.options, prepared=prep)
+    got, coherence = bs.top_line_direction(out)
+    assert bs.angle_between(got, prep["top_line_deg"]) <= 2 and coherence > 0.9
+    assert "slicing again" in (job.dir / "top_lines.txt").read_text()

@@ -57,6 +57,18 @@ def save_settings(s: dict) -> None:
     tmp.replace(f)
 
 
+def remember_options(opts: "engine.Options") -> None:
+    """The settings last used become the starting point for the next model (a test series of
+    small prints keeps its tweaks). The rotation belongs to one model and isn't carried over."""
+    s = load_settings()
+    s["last_options"] = {k: v for k, v in engine.asdict(opts).items() if k != "rotation_deg"}
+    save_settings(s)
+
+
+def starting_options(job: "engine.Job") -> dict:
+    return dict(job.meta.get("options") or load_settings().get("last_options") or {})
+
+
 def output_dir() -> Path:
     custom = load_settings().get("output_dir")
     if custom:
@@ -163,6 +175,8 @@ class NoSlicer(Exception):
 # ----------------------------------------------------------------------------------------------
 def job_view(job: engine.Job) -> dict:
     m = dict(job.meta)
+    if "options" in m:  # every setting, also for jobs saved by an older anyplanar
+        m["options"] = engine.asdict(job.options)
     res = m.get("result") or {}
     if res.get("output"):
         m["result_file"] = Path(res["output"]).name
@@ -401,7 +415,8 @@ def api_toolpaths(h: Handler, jid: str, query):
 
 def api_analyze(h: Handler, jid: str, query):
     job = engine.Job.open(jid)
-    opts = engine.Options.from_dict({**(job.meta.get("options") or {}), **h.body_json()})
+    opts = engine.Options.from_dict({**starting_options(job), **h.body_json()})
+    remember_options(opts)
 
     def fn(t: Task):
         summary = engine.analyze(job, opts, t.progress)
@@ -411,11 +426,13 @@ def api_analyze(h: Handler, jid: str, query):
 
 
 def api_options(h: Handler, jid: str, query):
-    """Options that don't change the analysis (polish, ironing, plate, infill, supports) are just saved."""
+    """Options that don't change the analysis (polish, ironing, plate, infill, supports, top skin)
+    are just saved; Make it smooth prepares and slices again with them."""
     job = engine.Job.open(jid)
-    opts = engine.Options.from_dict({**(job.meta.get("options") or {}), **h.body_json()})
+    opts = engine.Options.from_dict({**starting_options(job), **h.body_json()})
     job.meta["options"] = engine.asdict(opts)
     job.save()
+    remember_options(opts)
     h.json(job_view(job))
 
 
@@ -427,7 +444,7 @@ def api_make(h: Handler, jid: str, query):
         if app is None:
             raise NoSlicer()
         warped = engine.prepare(job, t.progress)
-        sliced = bs.slice_model(app, warped, job.dir, job.options, t.progress)
+        sliced = bs.slice_model(app, warped, job.dir, job.options, t.progress, prepared=job.meta["prepared"])
         out = engine.finish(job, sliced, output_dir(), t.progress)
         return {"output": str(out), "job": job_view(job)}
 

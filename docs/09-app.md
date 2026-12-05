@@ -60,9 +60,36 @@ model opened with it (for example dropped on its icon) appears there.
 | Room around the print head | *Careful* (default) keeps 1 mm of extra clearance around the sock, ducts and fan. *Standard* keeps 0.5 mm and reaches a little more. The nozzle cone itself is modelled exactly. |
 | Turn for the best result | tries 12 rotations about Z and keeps the one where the head can follow the most. It keeps your orientation unless another is clearly better. |
 | Polish steep edges | Z anti-aliasing on the areas curved layers can't reach. |
-| Iron the top | off by default. Bambu Studio irons the squashed model's flat top (its own ironing: a slow pass at 10 % flow, lines 0.15 mm apart), and anyplanar bends that pass onto the curved top, so slopes like the ramp come out smoother still. On a slope the pass is lifted just enough that the edge of the nozzle's flat tip doesn't dig in. Adds print time; it helps most on gentle slopes. |
+| Iron the top | *Off* by default. *Grip*: Bambu Studio's own ironing (10 % flow, lines 0.15 mm apart, 30 mm/s), bent onto the curved top and lifted on slopes just enough that the edge of the nozzle's flat tip doesn't dig in. Its lines run one way across the whole part, so on a slope they leave a fine, grippy texture (the first ramp print: "lines definitely reduced, feels like sandpaper"). *Smooth*: anyplanar's own ironing over the same area, straight up and down the slopes, tuned under *More settings*. Both add print time; the print time shown includes the difference. |
 | Plate | the build plate type (for bed temperature). |
 | More settings → Infill, Supports | passed to Bambu Studio. |
+| More settings → Top skin | the solid top is at least this thick (1 mm by default) everywhere, also where curved layers are squeezed thin. anyplanar asks Bambu Studio for as many top layers as that takes (up to 40). |
+| More settings → Top lines down the slope | experimental, off by default. Turns the top layer's lines to run straight down the slope where the top has one direction (ramps, waves; not domes). |
+| More settings → Smooth ironing | only with *Smooth*: line spacing (0.12 mm), flow (10 %), speed (20 mm/s) and press (0.05 mm: how deep the uphill edge of the nozzle's flat may press into the top on slopes). |
+
+New models start with the settings you used last (except the turn on the plate), so a series of
+test prints keeps its tweaks. *Reset to defaults* under *More settings* goes back.
+
+### Tuning the curved top
+
+The practice models print in minutes, so change one thing per print and compare. On the ramp:
+
+1. **Top skin first.** If infill shows through anywhere (it did at the ramp's low end before 0.1.6),
+   raise *Top skin*. The low end of the ramp is where the layers are thinnest.
+2. **Grip vs Smooth.** Print the ramp once with each at the defaults. Smooth irons up and down the
+   slope; plastic only goes down on the downhill strokes, where the trailing edge of the tip
+   smooths it in.
+3. **Smooth, one setting at a time:**
+   - still rough or grainy: lower *Flow* (8 %, then 5 %), or slow down (15 mm/s);
+   - fine lines still visible: closer *Line spacing* (0.08–0.1 mm) or a little more *Press* (0.07 mm);
+   - shiny ridges or blobs at the ends of the slope: less *Flow*;
+   - dull, unchanged surface: more *Press* (0.08 mm) or slower.
+4. **Top lines down the slope** (experimental): try it on the ramp with Smooth on and off. The
+   finished file's report (`top_lines_vs_fall_line_deg` in the job's `job.json`) says how well the
+   lines followed the slope.
+
+Say what you changed and what you felt or saw (rough, grainy, ridged, shiny, dull, holes, where on
+the part), and the defaults can be moved to what works.
 
 ### Other ways to slice
 
@@ -83,6 +110,7 @@ model opened with it (for example dropped on its icon) appears there.
 | *Bambu Studio stops responding while loading the file ("Processing G-Code from Previous file")* | Its G-code viewer started a new layer at every change of height, and in curved layers that is nearly every move: about 150,000 layers for the wave sample. Files from anyplanar 0.1.4 on set `has_scarf_joint_seam` in the G-code's settings block, which makes Bambu Studio count layers by the slicer's `; CHANGE_LAYER` tags, as it does for its own sloped scarf seams. Make the file again with the latest anyplanar. |
 | *Bambu Studio opens the file on Prepare as a flat slab, and slices it when you click Preview* | Files made by anyplanar 0.1.2 and earlier held the squashed model too, and Bambu Studio opens a 3MF with a model as a project to slice. Don't slice it: update anyplanar and press *Make it smooth* again. Since 0.1.3 Bambu Studio leaves the model out (`--min-save`, as its own *Export plate sliced file* does), and opens the file on Preview, ready for *Print plate*. |
 | *Bambu Studio couldn't slice the model* | The message gives Bambu Studio's reason and its error code. *It didn't accept the options* means your Bambu Studio is newer or older than anyplanar expects: update anyplanar, or use *Slice it myself*. The exact command and Bambu Studio's log are in the job folder (`slice_command.txt`, `slice_log.txt`). 0.1.1 failed here with *code 4294967294* and Bambu Studio's help text, because it spelled the bed-type option wrong; fixed in 0.1.2. |
+| Infill shows through the curved top, or the top has holes | Where the curved top is low, its layers are squeezed thin. Since 0.1.6 anyplanar adds top layers until the top is at least *Top skin* thick everywhere (1 mm). If it still shows, raise *Top skin* under *More settings*. |
 | *Safety check failed, so no print file was made* | The finished file would have let the print head touch the part. Nothing was saved. Try *Careful* mode, or tilt the part in your CAD so the curved surface faces up more. |
 | *The sliced part doesn't match the prepared model* | The part was moved, turned or scaled in Bambu Studio, or other parts were on the plate. Slice the squashed model exactly as it came out. |
 | *This part doesn't fit on the P1S plate* | The model is larger than 256 × 256 mm, often because it was exported in the wrong units. |
@@ -146,12 +174,19 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
   comment, or a lift of more than 1 mm). Left flat, the spiral started half a millimetre inside the
   dome's curved top (`test_bambu_end_of_print_lift_follows_the_curved_top`).
 - **Ironing a curved top:** with *Iron the top* on, Bambu Studio irons the squashed model's flat top
-  like any flat top, and that pass is bent with its layer, so it runs along the curved top. It keeps
-  Bambu Studio's flow instead of being scaled with the layer thickness. On a slope, the flat of the
+  like any flat top. *Grip* bends that pass with its layer, so it runs along the curved top, keeping
+  Bambu Studio's flow instead of scaling it with the layer thickness. On a slope, the flat of the
   nozzle tip (0.3 mm radius) is tilted against the surface, so each ironing point is raised until no
-  part of the flat presses more than 0.05 mm into what is already printed
-  (`src/anyplanar/toolpath/ironing.py`, [05-algorithms.md](05-algorithms.md) step 4b). The safety
-  check covers the ironing pass like every other bent move.
+  part of the flat presses more than 0.05 mm into what is already printed. *Smooth* replaces each
+  stretch of Bambu Studio's ironing with anyplanar's own lines over the same area, laid along the
+  fall line, and starts and ends where Bambu Studio's did, so the rest of the program carries on
+  unchanged (`src/anyplanar/toolpath/ironing.py`, [05-algorithms.md](05-algorithms.md) step 4b).
+  The safety check covers both like every other bent move.
+- **Thin curved layers, thick enough top:** bending keeps the number of layers but not their
+  thickness. The ramp's low end is 2 mm high, so its 51 curved layers are 0.035 mm thick there,
+  and Bambu Studio's 5 top layers made a 0.18 mm skin: the first ramp print showed the infill
+  through it. anyplanar now asks for enough top layers that the thinnest place gets *Top skin*
+  (29 for the ramp).
 - **Speed:** finishing a sliced file takes 2–5 s for the sample parts. The safety check evaluates the
   nozzle cone only at the cells the nozzle visits, and filters body boxes on a crop, skipping any box
   that sits above everything printed so far. Unwarp and edge polishing sample the layer field once for
@@ -164,7 +199,8 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
 | analyse → prepare → slice → finish → safety check, through the app and its API | **tested** (`tests/test_app.py`, Playwright walk-through), with **PrusaSlicer** standing in for Bambu Studio (`ANYPLANAR_ALLOW_PRUSA=1`), since Bambu Studio can't be installed in the build environment |
 | PyInstaller build starts, serves the page, analyses a sample, hook passes unrelated G-code through | **tested** on Linux; Windows/macOS run the same smoke test in CI (`packaging/smoke_test.py`) |
 | Bambu Studio command-line slice (flags, `--curr-bed-type`, `result.json` errors, placement with `--arrange 0`) | first run on Windows (0.1.1) failed: the bed type went in as `--curr_bed_type`, and Bambu Studio only accepts option names with dashes. Fixed in 0.1.2, with every flag checked against Bambu Studio's source in `tests/test_integration.py`. The **bambu-studio** CI job makes the samples smooth through the latest Bambu Studio Linux release on every push (`packaging/bambu_slice_check.py`): with Bambu Studio 2.9.2 both the wave and the dome slice, bend and pass the safety check. 0.1.2's files still held the squashed model, so Bambu Studio on Windows opened them as a project and re-sliced them flat; since 0.1.3 the job also checks that the finished file holds no model (Bambu Studio's condition for opening it on Preview), and that its G-code tells Bambu Studio's viewer to count layers by tag. On Windows, a file without the model opened on Preview with *Print plate* ready, but the viewer stopped responding on about 150,000 layers; the layer-tag fix for that (0.1.4) is not yet confirmed in the Bambu Studio window, and nothing has been printed on a P1S yet |
-| *Iron the top* (curved ironing) | **tested** with PrusaSlicer standing in for Bambu Studio: ramp, dome and wave pass the safety check with ironing on, and on the ramp the ironing follows the whole slope with the slicer's flow (`tests/test_ironing.py`). The **bambu-studio** CI job also makes the ramp with ironing on through the real Bambu Studio and checks that the pass follows the slope: with Bambu Studio 2.9.2, 19,835 ironing moves run from Z 2.05 to 14.40 mm (the ramp's top is 14.41 mm), 13,851 of them lifted slightly on the slope, and the safety check passes. **Not yet printed** |
+| *Iron the top*: Grip (0.1.5) | **printed** on a P1S (ramp): the lines of the top are much reduced, but the surface feels like fine sandpaper; the low end showed infill through the top (fixed by *Top skin* in 0.1.6). The **bambu-studio** CI job makes the ramp with Grip through Bambu Studio 2.9.2: 19,835 ironing moves from Z 2.05 to 14.40 mm (top 14.41 mm), safety check passes |
+| *Iron the top*: Smooth, *Top skin*, *Top lines down the slope* (0.1.6) | **tested** with PrusaSlicer standing in for Bambu Studio (`tests/test_ironing.py`): the ramp's ironing runs within 15° of the fall line, its top gets 29 layers (≥ 1 mm where thinnest), and with *Top lines down the slope* its top lines run along the slope (a wrongly guessed fill direction is measured and sliced again). The **bambu-studio** CI job makes the dome and the ramp with Smooth through the real Bambu Studio. **Not yet printed** |
 | editable project 3MF + `post_process` hook inside Bambu Studio | written from Bambu Studio's source, **not yet run** (marked beta in the app) |
 | native window (pywebview) and file dialogs on Windows/macOS | opened on Windows by a user with 0.1.0, which froze on the next launch; the fix in 0.1.1 is **not yet confirmed on Windows**. The single-instance handover is tested in the browser mode (`tests/test_app.py`) |
 | an actual print | **not yet**: follow [07-validation-plan.md](07-validation-plan.md) for the first prints |

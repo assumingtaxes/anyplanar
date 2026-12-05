@@ -230,10 +230,11 @@ details.more[open] summary::before { transform: rotate(90deg); }
 details.more .group { margin-top: 14px; }
 .infill { display: flex; align-items: center; gap: 8px; }
 .infill input[type=range] { width: 110px; accent-color: var(--accent); }
-.infill output { width: 38px; text-align: right; font-variant-numeric: tabular-nums; font-size: 14px; }
+.infill output { min-width: 38px; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; font-size: 14px; }
 
 .cta { display: flex; flex-direction: column; gap: 10px; margin-top: auto; padding-top: 6px; }
 .cta-note { font-size: 13px; color: var(--muted); text-align: center; line-height: 1.5; }
+.opt-note { font-size: 13px; color: var(--muted); line-height: 1.5; }
 .cta-alt { display: flex; justify-content: center; gap: 18px; flex-wrap: wrap; font-size: 14px; }
 .warn-box { font-size: 13px; line-height: 1.45; padding: 10px 12px; border-radius: 10px; background: var(--polish-soft); color: #7a4600; }
 

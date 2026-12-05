@@ -55,7 +55,9 @@ def test_cli_inspect_and_plan(tmp_path, capsys):
 
 def test_header_height_is_the_printed_height_not_the_end_lift():
     # Bambu's end G-code lowers the bed with "G1 Z{max_layer_z + 100}": that isn't the print's height
-    g = ("; HEADER_BLOCK_START\n; max_z_height: 5.40\n; HEADER_BLOCK_END\nG1 Z0.2\nG1 X5 Y5 E.5\n"
+    # ... nor the start G-code's filament purge in the chute ("G1 E50" at Z10, without moving)
+    g = ("; HEADER_BLOCK_START\n; max_z_height: 5.40\n; HEADER_BLOCK_END\nG1 X-38 Y100 Z10\nG1 E50 F200\n"
+         "G1 X-30 Y100 E2\nG1 Z0.2\nG1 X5 Y5\nG1 X6 Y5 E.5\n"
          "G1 X6 Y6 Z6.97 E.02\nG1 X7 Y6 E.02\nG1 E-.8\nG1 Z7.4\nG1 Z106.96 F600\n")
     assert bambu.printed_height(g) == 6.97
     assert "; max_z_height: 6.97" in bambu.patch_header(g)

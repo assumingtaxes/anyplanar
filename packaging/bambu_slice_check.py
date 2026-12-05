@@ -122,6 +122,10 @@ def main(argv: list[str]) -> int:
         if objects:
             failed += 1
             print("FAILED: the finished file still holds the model, so Bambu Studio would re-slice it")
+        top = job.meta["prepared"]["real_top_z"]
+        if not height or abs(float(height.group(1)) - top) > 0.6:
+            failed += 1
+            print(f"FAILED: the header's max_z_height should be the part's height, {top:.2f} mm")
         print(f"finished -> {out.name}: safety check ok={res['check']['ok']}, "
               f"print time {res.get('print_time')}, {len(names)} files in the 3MF")
         if not res["check"]["ok"] or "Metadata/plate_1.gcode" not in names:

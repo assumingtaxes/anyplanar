@@ -36,19 +36,20 @@ def md5_upper(data: bytes) -> str:
 
 
 _MOVE_RE = re.compile(r"^G[0-3]\b([^;\n]*)", re.MULTILINE)
-_WORD_RE = re.compile(r"([ZE])(-?\d*\.?\d+)")
+_WORD_RE = re.compile(r"([XYZE])(-?\d*\.?\d+)")
 
 
 def printed_height(gcode: str) -> float:
-    """Highest Z at which plastic is laid down: the height of the print. Not the end G-code's lift
-    (Bambu's "G1 Z{max_layer_z + 100}"), which is what the header's max_z_height doesn't count."""
-    z = top = 0.0
+    """Highest Z at which a line of plastic is laid on the plate: the height of the print, as the
+    header's max_z_height means it. Not the end G-code's lift (Bambu's "G1 Z{max_layer_z + 100}")
+    and not the start G-code's purges in the chute (E50 at Z10, without moving)."""
+    x = y = z = top = 0.0
     for m in _MOVE_RE.finditer(gcode):
-        words = dict(_WORD_RE.findall(m.group(1)))
-        if "Z" in words:
-            z = float(words["Z"])
-        if float(words.get("E", 0) or 0) > 0:
+        w = {k: float(v) for k, v in _WORD_RE.findall(m.group(1))}
+        nx, ny, z = w.get("X", x), w.get("Y", y), w.get("Z", z)
+        if w.get("E", 0.0) > 0 and (nx, ny) != (x, y) and min(x, y, nx, ny) >= 0:
             top = max(top, z)
+        x, y = nx, ny
     return top
 
 

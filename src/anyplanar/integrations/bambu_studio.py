@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -164,6 +165,55 @@ class SliceError(Exception):
     pass
 
 
+# Bambu Studio's command-line exit codes (src/libslic3r/Utils.hpp), the ones a user can act on
+CLI_ERRORS = {
+    -1: "it couldn't set itself up",
+    -2: "it didn't accept the options anyplanar gave it. Your Bambu Studio version may be newer or "
+        "older than the one anyplanar was written for",
+    -3: "it couldn't find the model or settings files",
+    -5: "it couldn't read the P1S settings anyplanar gave it",
+    -6: "it couldn't read the model",
+    -13: "it couldn't save the sliced file",
+    -14: "it ran out of memory. Try a model with fewer triangles",
+    -15: "it doesn't support the P1S settings",
+    -16: "it doesn't support the P1S settings",
+    -17: "the print settings don't fit the P1S",
+    -50: "the model isn't on the plate",
+    -51: "some slicing settings are invalid",
+    -52: "the model sticks out over the edge of the plate",
+    -59: "the model has too many triangles. Simplify it and try again",
+    -61: "the filament doesn't suit the chosen plate",
+    -100: "slicing failed",
+    -101: "parts of the print would collide",
+    -102: "some of the print is in an area the printer can't reach",
+    -104: "some of the print is outside the plate",
+}
+
+# lines in Bambu Studio's output that say what went wrong (its help text is left out)
+_ERROR_LINE = re.compile(r"invalid option|invalid value|need values|can not find|cannot find|failed|"
+                         r"unsupported|unknown config|duplicate|error", re.I)
+
+
+def describe_failure(label: str, code: int | None, log_text: str, detail: str = "") -> str:
+    """A short message for a failed slice: Bambu Studio's own reason, without its help text."""
+    if code is not None and code >= 2 ** 31:  # Windows reports negative exit codes as unsigned
+        code -= 2 ** 32
+    reason = CLI_ERRORS.get(code) if code is not None else None
+    lines = [ln.strip() for ln in log_text.splitlines()]
+    hits = [ln for ln in lines if _ERROR_LINE.search(ln) and ln != "setup params error"
+            and not ln.startswith("--")][:3]
+    msg = f"{label} couldn't slice the model"
+    msg += f": {reason}." if reason else "."
+    extra = detail or "; ".join(hits)
+    if not extra and not reason:
+        extra = "\n".join(lines[-6:]).strip()
+    if extra:
+        msg += f" {label} said: {extra}"[:700]
+    if code is not None:
+        msg += f" (code {code})"
+    return msg
+
+
 def _popen_kwargs() -> dict:
     if sys.platform == "win32":
         return {"creationflags": 0x08000000}  # CREATE_NO_WINDOW
@@ -180,7 +230,7 @@ def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Pat
     out = outdir / "sliced.gcode.3mf"
     cmd = app.cmd + ["--slice", "1", "--arrange", "0", "--orient", "0",
                      "--load-settings", f"{machine};{process}", "--load-filaments", str(fil),
-                     f"--curr_bed_type={plate_type}", "--outputdir", str(outdir),
+                     "--curr-bed-type", plate_type, "--outputdir", str(outdir),
                      "--export-3mf", out.name, str(model)]
     return cmd, out
 
@@ -222,9 +272,8 @@ def slice_model(app: SlicerApp, model: Path, workdir: Path, options, progress=No
         except (ValueError, OSError):
             pass
     if proc.returncode != 0 or not out.exists():
-        tail = (workdir / "slice_log.txt").read_text(errors="replace")[-600:].strip()
-        raise SliceError(f"{app.label} couldn't slice the model (code {proc.returncode}). "
-                         + (detail or tail or "No details were given."))
+        log_text = (workdir / "slice_log.txt").read_text(errors="replace")
+        raise SliceError(describe_failure(app.label, proc.returncode, log_text, detail))
     return out
 
 

@@ -43,8 +43,38 @@ def test_bambu_slice_command(home):
     assert cmd[:3] == ["bambu-studio", "--slice", "1"]
     assert "--arrange" in cmd and cmd[cmd.index("--arrange") + 1] == "0"  # never move the part
     assert cmd[cmd.index("--orient") + 1] == "0"
-    assert "--curr_bed_type=Cool Plate" in cmd
+    assert cmd[cmd.index("--curr-bed-type") + 1] == "Cool Plate"
     assert cmd[-1].endswith("warped.3mf") and out.name == "sliced.gcode.3mf"
+    # Bambu Studio turns option names into flags by replacing "_" with "-" and rejects anything
+    # else with "Invalid option" (src/libslic3r/Config.cpp: cli_args, read_cli)
+    flags = {c.split("=")[0] for c in cmd if c.startswith("--")}
+    known = {"--" + k.replace("_", "-") for k in ("slice", "arrange", "orient", "load_settings", "load_filaments",
+                                                     "curr_bed_type", "outputdir", "export_3mf")}
+    assert flags <= known, flags - known
+
+
+def test_plate_names_are_bambu_bed_types():
+    # s_keys_map_BedType in Bambu Studio's src/libslic3r/PrintConfig.cpp
+    bambu = {"Cool Plate", "Engineering Plate", "High Temp Plate", "Textured PEI Plate", "Supertack Plate",
+             "3D Effect Plate"}
+    assert set(engine.PLATE_TYPES) <= bambu
+
+
+def test_slice_failure_message_is_short_and_says_why():
+    log = """Invalid option --curr_bed_type
+Usage: bambu-studio [ OPTIONS ] [ file.3mf/file.stl ... ]
+ --no-check          Do not run any validity checks, such as gcode path conflicts check.
+ --slice option      Slice the plates: 0-all plates, i-plate i, others-invalid
+Print settings priorites:
+\t1) setting values from the command line (highest priority)
+setup params error
+"""
+    msg = bs.describe_failure("Bambu Studio", 4294967294, log)  # -2 as Windows reports it
+    assert "didn't accept the options" in msg and "Invalid option --curr_bed_type" in msg
+    assert "(code -2)" in msg and "--no-check" not in msg and "priorites" not in msg
+    # result.json's reason wins; unknown codes fall back to the end of the log
+    assert "Model is empty" in bs.describe_failure("Bambu Studio", -100, "", "Model is empty")
+    assert "boom" in bs.describe_failure("Bambu Studio", 7, "line 1\nboom")
 
 
 def test_hook_command_points_at_the_job(home):

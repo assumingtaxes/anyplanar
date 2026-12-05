@@ -30,6 +30,45 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -q
 
+  # The real thing: make samples smooth through a real Bambu Studio (latest release, Linux build),
+  # as the app does on a user's computer. Catches command-line or profile changes in Bambu Studio.
+  bambu-studio:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install .
+      - name: Get Bambu Studio
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view --repo bambulab/BambuStudio --json tagName,assets --jq '.tagName, (.assets[].name)'
+          name=$(gh release view --repo bambulab/BambuStudio --json assets --jq '[.assets[].name | select(endswith(".AppImage"))] | (map(select(test("24.04"))) + .)[0]')
+          echo "using $name"
+          gh release download --repo bambulab/BambuStudio --pattern "$name" --dir "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP" && chmod +x "$name" && "./$name" --appimage-extract > /dev/null
+          ls squashfs-root | head -20
+      - name: System libraries Bambu Studio needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb libwebkit2gtk-4.1-0 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good libegl1 libgl1 libglu1-mesa libosmesa6 libfuse2t64
+      - name: Make samples smooth with Bambu Studio
+        env: { ANYPLANAR_CHECK_DIR: "${{ runner.temp }}/check" }
+        run: xvfb-run -a python packaging/bambu_slice_check.py "$RUNNER_TEMP/squashfs-root/AppRun"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bambu-studio-check
+          path: |
+            ${{ runner.temp }}/check/home/jobs/*/slice_command.txt
+            ${{ runner.temp }}/check/home/jobs/*/slice_log.txt
+            ${{ runner.temp }}/check/home/jobs/*/slice/result.json
+            ${{ runner.temp }}/check/out/*
+          if-no-files-found: warn
+
   build:
     needs: test
     strategy:

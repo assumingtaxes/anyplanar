@@ -10,4 +10,4 @@ See README.md and docs/ for the design. Package layout:
     sim/        surface-error metrics, deposition simulation (planned)
 """
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"

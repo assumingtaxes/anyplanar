@@ -79,7 +79,7 @@ model opened with it (for example dropped on its icon) appears there.
 | message | what to do |
 |---|---|
 | *Bambu Studio not found* | Click it (top right) and choose the Bambu Studio program, or use *Slice it myself*. |
-| *Bambu Studio couldn't slice the model* | The message includes Bambu Studio's reason. The slice log is in the job folder (below). |
+| *Bambu Studio couldn't slice the model* | The message gives Bambu Studio's reason and its error code. *It didn't accept the options* means your Bambu Studio is newer or older than anyplanar expects: update anyplanar, or use *Slice it myself*. The exact command and Bambu Studio's log are in the job folder (`slice_command.txt`, `slice_log.txt`). 0.1.1 failed here with *code 4294967294* and Bambu Studio's help text, because it spelled the bed-type option wrong; fixed in 0.1.2. |
 | *Safety check failed, so no print file was made* | The finished file would have let the print head touch the part. Nothing was saved. Try *Careful* mode, or tilt the part in your CAD so the curved surface faces up more. |
 | *The sliced part doesn't match the prepared model* | The part was moved, turned or scaled in Bambu Studio, or other parts were on the plate. Slice the squashed model exactly as it came out. |
 | *This part doesn't fit on the P1S plate* | The model is larger than 256 × 256 mm, often because it was exported in the wrong units. |
@@ -142,7 +142,7 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
 |---|---|
 | analyse → prepare → slice → finish → safety check, through the app and its API | **tested** (`tests/test_app.py`, Playwright walk-through), with **PrusaSlicer** standing in for Bambu Studio (`ANYPLANAR_ALLOW_PRUSA=1`), since Bambu Studio can't be installed in the build environment |
 | PyInstaller build starts, serves the page, analyses a sample, hook passes unrelated G-code through | **tested** on Linux; Windows/macOS run the same smoke test in CI (`packaging/smoke_test.py`) |
-| Bambu Studio command-line slice (flags, `--curr_bed_type`, `result.json` errors, placement with `--arrange 0`) | written from Bambu Studio's source, **not yet run against a real install** |
+| Bambu Studio command-line slice (flags, `--curr-bed-type`, `result.json` errors, placement with `--arrange 0`) | first run on Windows (0.1.1) failed: the bed type went in as `--curr_bed_type`, and Bambu Studio only accepts option names with dashes. Fixed in 0.1.2, with every flag checked against Bambu Studio's source in `tests/test_integration.py`. The **bambu-studio** CI job makes the samples smooth through the latest Bambu Studio Linux release on every push (`packaging/bambu_slice_check.py`) |
 | editable project 3MF + `post_process` hook inside Bambu Studio | written from Bambu Studio's source, **not yet run** (marked beta in the app) |
 | native window (pywebview) and file dialogs on Windows/macOS | opened on Windows by a user with 0.1.0, which froze on the next launch; the fix in 0.1.1 is **not yet confirmed on Windows**. The single-instance handover is tested in the browser mode (`tests/test_app.py`) |
 | an actual print | **not yet**: follow [07-validation-plan.md](07-validation-plan.md) for the first prints |

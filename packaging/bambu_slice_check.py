@@ -209,7 +209,8 @@ def main(argv: list[str]) -> int:
               f"finished top lines vs fall line: {res.get('top_lines_vs_fall_line_deg')} deg")
         if align:
             print(f"top lines: {top_line_travel(job, gcode)}")
-        if prep.get("top_line_deg") is not None and (res.get("top_lines_vs_fall_line_deg") or 99) > 10:
+        off = res.get("top_lines_vs_fall_line_deg")
+        if prep.get("top_line_deg") is not None and (off is None or off > 10):
             failed += 1
             print("FAILED: the top lines don't run down the slope")
         if iron != "off":

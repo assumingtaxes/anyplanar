@@ -138,6 +138,28 @@ def test_smooth_ironing_runs_down_the_slope_over_the_same_area():
     assert out[-1].raw == "; CHANGE_LAYER" and before[0] in out
 
 
+def test_smooth_ironing_raises_the_slicers_wipe_after_it():
+    # Bambu Studio wipes back along its last ironing line after the layer change; bent onto the
+    # slope, the flat's uphill edge would dig in (the dome in the bambu-studio CI job, 0.19 mm)
+    slope = 0.3
+    src = _slicer_ironing(slope)
+    end = src[-1].move
+    zw = _surface(end.x1 - 0.5, slope)
+    wipe = [G.Line("; CHANGE_LAYER"),
+            G.Line("G1 X Y E-.76", G.Move(end.x1, end.y1, end.z1, end.x1 - 0.5, end.y1, zw, e=-0.76, f=1800,
+                                          feature="Ironing", layer=1), modified=True),
+            G.Line("G1 E-.04", G.Move(end.x1 - 0.5, end.y1, zw, end.x1 - 0.5, end.y1, zw, e=-0.04, f=1800,
+                                      feature="Ironing", layer=1), modified=True)]
+    prog = _top(slope) + src + wipe
+    out, _ = smooth_ironing(prog, R, surface=lambda x, y: _surface(x, slope),
+                            cfg=SmoothSettings(spacing=0.12, flow=0.1, speed=20, press=PRESS))
+    w = [ln.move for ln in out[-2:]]
+    for m in w:
+        assert m.z0 >= _surface(m.x0 + R, slope) - PRESS - 0.02
+        assert m.z1 >= _surface(m.x1 + R, slope) - PRESS - 0.02
+    assert (w[0].x1, w[0].e) == (end.x1 - 0.5, -0.76) and out[-3].raw == "; CHANGE_LAYER"
+
+
 def _ramp(tmp_path, monkeypatch, **opts):
     monkeypatch.setenv("ANYPLANAR_HOME", str(tmp_path / "home"))
     job = engine.Job.create(Path("data/models/ramp.3mf"))

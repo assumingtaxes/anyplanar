@@ -400,7 +400,19 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
         end = (last.x1, last.y1, max(last.z1, float(need([last.x1], [last.y1])[0])))
         travel(pos, end, retract=math.dist(pos[:2], end[:2]) > 2.0)
         out[-1] = Line("", replace(out[-1].move, f=last.f), modified=True)
+        # the slicer's wipe back along its last ironing line, bent onto the slope, would dig the
+        # flat's uphill edge in: raise it as Grip raises its moves
         done = b + 1
+        while done < len(lines) and (lines[done].move is None
+                                     or (is_ironing(lines[done]) and not _prints(lines[done].move))):
+            ln = lines[done]
+            v = ln.move
+            if v is not None:
+                za, zb = need([v.x0, v.x1], [v.y0, v.y1]).tolist()
+                if za > v.z0 + 1e-4 or zb > v.z1 + 1e-4:
+                    ln = Line(ln.raw, replace(v, z0=max(v.z0, za), z1=max(v.z1, zb)), modified=True)
+            out.append(ln)
+            done += 1
     out.extend(lines[done:])
     info["length_mm"] = round(info["length_mm"], 1)
     info["time_s"] = round(info["time_s"], 1)

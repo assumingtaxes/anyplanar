@@ -120,3 +120,43 @@ def test_postprocess_smooths_matching_gcode_in_place(prepared, home):
     assert postprocess.main([str(g)]) == 0  # found by footprint, no --job needed
     after = g.read_text()
     assert after != before and engine.Job.open(prepared.id).meta["status"] == "done"
+
+
+@pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
+def test_bambu_machine_moves_are_left_alone(prepared, home):
+    # Bambu Studio's P1S G-code wipes the nozzle on the steel strip behind the plate (arcs at
+    # Y~260, Z-1.01) and parks at X-13 for the timelapse on every layer. Those are the printer's
+    # own moves: they must come out unchanged and must not fail the safety check (they did, on
+    # the first run with a real Bambu Studio).
+    app = bs.SlicerApp("prusa", [shutil.which("prusa-slicer")], "prusa-slicer")
+    sliced = bs.slice_model(app, prepared.dir / "warped.3mf", prepared.dir, prepared.options)
+    wipe = ["G0 X128 Y261 Z-1.5 F20000", "G0 X125 Y259.5 Z-1.01", "G2 I0.5 J0 F300", "G2 I0.5 J0 F3000",
+            "G0 Z5 F1200"]
+    out, layers, z, x, y, zs = [], 0, None, 0.0, 0.0, set()
+    for ln in sliced.read_text().splitlines():
+        if ln.startswith(";LAYER_CHANGE") and not layers:
+            out += wipe
+        out.append(ln)
+        words = dict((w[0], w[1:]) for w in ln.split(";")[0].split()[1:] if w[:1] in "XY")
+        if ln.startswith(("G0 ", "G1 ")):
+            x, y = float(words.get("X", x)), float(words.get("Y", y))
+        if ln.startswith(";Z:"):
+            z = float(ln[3:])
+        if ln.startswith(";HEIGHT:"):
+            layers += 1  # Bambu's timelapse: spiral to the layer height, park off the plate, come back
+            zs.add(round(z, 2))
+            out += [f"G2 Z{z:.2f} I0.86 J0.86 P1 F20000", "G1 X0 Y128 F18000", "G1 X-13.0 F3000",
+                    "M400 P300", "G1 X0 F18000", f"G1 X{x:.3f} Y{y:.3f} F18000"]
+    text, report = engine.finish_text(prepared, "\n".join(out) + "\n")
+    assert report["check"]["ok"], report["check"]["problems"]
+    assert report["bent_moves"] > 1000
+    lines = text.splitlines()
+    for w in wipe:
+        assert w in lines  # written back exactly as the slicer wrote it
+    # the park position keeps the slicer's height: written back as is, or (when the move starts on
+    # the plate and is bent there) re-written with the slicer's Z at X-13
+    parks = [ln for ln in lines if ln.startswith("G1 X-13")]
+    assert len(parks) == layers
+    for ln in parks:
+        z_word = [w for w in ln.split() if w.startswith("Z")]
+        assert not z_word or round(float(z_word[0][1:]), 2) in zs, ln

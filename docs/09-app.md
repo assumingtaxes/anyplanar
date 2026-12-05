@@ -131,6 +131,12 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
   (`_window`): in 0.1.0 a public `window` attribute made pywebview crawl the native Windows form, which
   could freeze the window and keep a closed app's process alive. The launcher also ends the process
   outright once the window closes, so nothing lingers.
+- **Bambu Studio's own moves:** the P1S G-code wipes the nozzle on the steel strip behind the plate
+  (circles at Y≈260, Z −1.01) and, for the timelapse, parks at X −13 on every layer. anyplanar
+  writes the slicer's arcs back exactly as they were unless it bends them, never changes the
+  height of a point off the plate, and the safety check judges only the moves anyplanar changed
+  (`tests/test_integration.py::test_bambu_machine_moves_are_left_alone`). The first real Bambu
+  Studio run failed the check on these moves before this was in place.
 - **Speed:** finishing a sliced file takes 2–5 s for the sample parts. The safety check evaluates the
   nozzle cone only at the cells the nozzle visits, and filters body boxes on a crop, skipping any box
   that sits above everything printed so far. Unwarp and edge polishing sample the layer field once for

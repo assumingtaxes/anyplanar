@@ -448,7 +448,7 @@ def raise_end_section(lines: list[G.Line], lift: float, z_base: float) -> list[G
                     if z > z_base:
                         parts[k] = f"Z{z + lift:.3f}"
             raw = " ".join(parts) + ((" ;" + words[1]) if len(words) > 1 else "")
-            out.append(G.Line(raw, ln.move, False))
+            out.append(replace(ln, raw=raw, modified=False))
         else:
             out.append(ln)
     return out
@@ -494,7 +494,7 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
     field = shift_field(job.field(), dx, dy)
     progress("finish", 0.2, "Bending the layers back into curves")
     a, b = body_range(lines)
-    body = unwarp_gcode(lines[a:b + 1], field, max_seg=d["unwarp_max_segment_mm"])
+    body = unwarp_gcode(lines[a:b + 1], field, max_seg=d["unwarp_max_segment_mm"], plate=PLATE_SIZE)
     lift = max(0.0, prep["real_top_z"] - prep["slicer_top_z"])
     lines = lines[:a] + body + raise_end_section(lines[b + 1:], lift, field.z_base)
     polished = 0

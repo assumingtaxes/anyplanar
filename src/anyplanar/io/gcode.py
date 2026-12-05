@@ -61,6 +61,11 @@ class Line:
     raw: str
     move: Move | None = None
     modified: bool = False
+    # A slicer G2/G3 arc is cut into straight pieces; each piece carries its arc's number and the
+    # number of pieces. While every piece is still there, unchanged, the arc is written back
+    # exactly as the slicer wrote it, and it doesn't count as a move anyplanar bent.
+    arc: int = 0
+    arc_n: int = 0
 
 
 @dataclass
@@ -109,6 +114,7 @@ def parse(text: str | Iterable[str], linearize_arcs: bool = True) -> list[Line]:
     lines_in = text.splitlines() if isinstance(text, str) else list(text)
     st = _State()
     out: list[Line] = []
+    arc_id = 0
     for raw in lines_in:
         raw = raw.rstrip("\r\n")
         code, _, comment = raw.partition(";")
@@ -176,10 +182,11 @@ def parse(text: str | Iterable[str], linearize_arcs: bool = True) -> list[Line]:
                 pts = _arc_points(st.x, st.y, nx, ny, w.get("I", 0.0), w.get("J", 0.0), head == "G2")
                 px, py, pz, pt = st.x, st.y, st.z, 0.0
                 first = True
+                arc_id += 1
                 for ax_, ay_, t in pts:
                     az = st.z + (nz - st.z) * t
                     mv = Move(px, py, pz, ax_, ay_, az, e=de * (t - pt), cmd="G1", **base)
-                    out.append(Line(raw if first else "", mv, modified=True))
+                    out.append(Line(raw if first else "", mv, modified=True, arc=arc_id, arc_n=len(pts)))
                     first = False
                     px, py, pz, pt = ax_, ay_, az, t
             else:
@@ -226,6 +233,10 @@ def emit(lines: list[Line], absolute_e: bool | None = None) -> str:
     e_abs = 0.0
     last_f = None
     dirty_e = False  # absolute mode: have we drifted from the source numbering?
+    pieces: dict[int, int] = {}
+    for ln in lines:
+        if ln.arc:
+            pieces[ln.arc] = pieces.get(ln.arc, 0) + 1
     for ln in lines:
         m = ln.move
         if m is None:
@@ -244,8 +255,10 @@ def emit(lines: list[Line], absolute_e: bool | None = None) -> str:
                     e_abs, dirty_e = w["E"], False
             out.append(ln.raw)
             continue
-        if not ln.modified and not (abs_e and dirty_e):
-            out.append(ln.raw)
+        intact_arc = bool(ln.arc) and pieces.get(ln.arc) == ln.arc_n
+        if (not ln.modified or intact_arc) and not (abs_e and dirty_e):
+            if not intact_arc or ln.raw:  # an intact arc is written once, as the slicer wrote it
+                out.append(ln.raw)
             if abs_e:
                 e_abs += m.e
             last_f = m.f

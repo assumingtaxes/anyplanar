@@ -33,8 +33,20 @@ def test_parse_features_layers_and_relative_e():
 
 
 def test_emit_unmodified_is_identity():
-    src = SAMPLE.replace("G2 X30 Y20 I5 J0 E0.8\n", "")
-    assert G.emit(G.parse(src)) == src
+    # slicer arcs are cut into pieces for processing but written back as the slicer wrote them
+    assert G.emit(G.parse(SAMPLE)) == SAMPLE
+    wipe = "G1 X125 Y259.5 Z-1.01\nG2 I0.5 J0 F300\nG2 I0.5 J0 F3000\n"
+    assert G.emit(G.parse(wipe)) == wipe
+
+
+def test_a_changed_arc_piece_rewrites_the_whole_arc():
+    lines = G.parse(SAMPLE)
+    k = next(i for i, ln in enumerate(lines) if ln.arc and not ln.raw)  # a middle piece
+    lines[k] = G.Line("", lines[k].move, modified=True)  # e.g. bent
+    out = G.emit(lines)
+    assert "G2" not in out and out.count("\nG1 X") > 5
+    end = [ln for ln in out.splitlines() if ln.startswith("G1 X30 Y20")]
+    assert end, "the arc still ends where the slicer's arc ended"
 
 
 def test_absolute_e_renumbering():

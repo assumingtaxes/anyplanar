@@ -36,10 +36,17 @@ class CheckResult:
     worst_collision_mm: float = 0.0
     max_z: float = 0.0
     layers_checked: int = 0
+    worst_at: list | None = None  # [x, y, z] of the nozzle tip at the deepest contact
 
     def as_dict(self) -> dict:
         return {k: getattr(self, k) for k in ("ok", "problems", "checked_points", "collision_points",
-                                                "worst_collision_mm", "max_z", "layers_checked")}
+                                                "worst_collision_mm", "max_z", "layers_checked", "worst_at")}
+
+    def _record(self, depth: np.ndarray, px, py, pz) -> None:
+        k = int(np.argmax(depth))
+        if float(depth[k]) > self.worst_collision_mm:
+            self.worst_collision_mm = float(depth[k])
+            self.worst_at = [round(float(px[k]), 2), round(float(py[k]), 2), round(float(pz[k]), 3)]
 
 
 def _sample_segments(seg: np.ndarray, step: float):
@@ -121,6 +128,7 @@ def check_program(lines: list[Line], head: ToolheadModel, expected_max_z: float,
     order: list[int] = []
     ext: dict[int, list] = {}
     mod: dict[int, list] = {}
+    mod_prints: dict[int, list] = {}  # per bent move: does it extrude?
     any_mod = False
     for ln in lines:
         m = ln.move
@@ -128,12 +136,14 @@ def check_program(lines: list[Line], head: ToolheadModel, expected_max_z: float,
             continue
         if m.layer not in ext:
             order.append(m.layer)
-            ext[m.layer], mod[m.layer] = [], []
+            ext[m.layer], mod[m.layer], mod_prints[m.layer] = [], [], []
         row = (m.x0, m.y0, m.z0, m.x1, m.y1, m.z1)
         if m.e > 0 and m.xy_length > 0:
             ext[m.layer].append(row)
-        if ln.modified and (m.xy_length > 0 or m.z0 != m.z1):
+        # bent = changed by anyplanar; a slicer arc that is only cut into pieces isn't
+        if ln.modified and not ln.arc and (m.xy_length > 0 or m.z0 != m.z1):
             mod[m.layer].append(row)
+            mod_prints[m.layer].append(m.e > 0)
             any_mod = True
     if not any_mod:
         return r
@@ -156,20 +166,22 @@ def check_program(lines: list[Line], head: ToolheadModel, expected_max_z: float,
 
     for L in order:
         if mod[L]:
-            px, py, pz, _ = _sample_segments(np.array(mod[L], float), res * 0.5)
+            px, py, pz, own = _sample_segments(np.array(mod[L], float), res * 0.5)
             ix, iy = cells(px, py)
             r.layers_checked += 1
             r.checked_points += int(px.size)
             r.max_z = max(r.max_z, float(pz.max()))
-            if px.min() < -2 or py.min() < -2 or px.max() > plate[0] + 2 or py.max() > plate[1] + 2:
-                flag("A bent move goes outside the build plate.")
+            # bending never moves XY; travel off the plate is the printer's own parking or wiping
+            off = (px < -2) | (py < -2) | (px > plate[0] + 2) | (py > plate[1] + 2)
+            if (off & np.array(mod_prints[L], bool)[own]).any():
+                flag("A bent printing move goes outside the build plate.")
             if pz.min() < 0.1:
                 flag("A bent move goes below the first layer.")
             below = H[iy, ix] - tip_tol - pz  # tip vs earlier layers
             bad = below > 0
             if bad.any():
                 r.collision_points += int(bad.sum())
-                r.worst_collision_mm = max(r.worst_collision_mm, float(below[bad].max() + tip_tol))
+                r._record(np.where(bad, below + tip_tol, -np.inf), px, py, pz)
         if ext[L]:
             qx, qy, qz, _ = _sample_segments(np.array(ext[L], float), res * 0.5)
             jx, jy = cells(qx, qy)
@@ -183,11 +195,12 @@ def check_program(lines: list[Line], head: ToolheadModel, expected_max_z: float,
             bad = pz < need
             if bad.any():
                 r.collision_points += int(bad.sum())
-                r.worst_collision_mm = max(r.worst_collision_mm, float((need - pz)[bad].max() + tol))
+                r._record(np.where(bad, need - pz + tol, -np.inf), px, py, pz)
     if r.max_z > expected_max_z + 2.0 or r.max_z > plate[2]:
         flag(f"The nozzle would go higher than expected ({r.max_z:.1f} mm).")
     if r.collision_points:
+        x, y, z = r.worst_at or (0, 0, 0)
         flag(f"The print head would touch the part at {r.collision_points} points "
-             f"(up to {r.worst_collision_mm:.2f} mm deep).")
+             f"(up to {r.worst_collision_mm:.2f} mm deep, worst with the nozzle at X{x:.1f} Y{y:.1f} Z{z:.2f}).")
     r.ok = not r.problems
     return r

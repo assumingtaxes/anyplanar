@@ -121,11 +121,15 @@ def subdivide(moves: list[Move], max_seg: float):
     return n, P, first
 
 
-def unwarp_gcode(lines: list[Line], field, max_seg: float = 0.5, only_layers_after: int = 0) -> list[Line]:
+def unwarp_gcode(lines: list[Line], field, max_seg: float = 0.5, only_layers_after: int = 0,
+                 plate: tuple[float, float] | None = None) -> list[Line]:
     """Return a new program with every move (after ``only_layers_after``) mapped to real space.
 
     Same result as calling :func:`unwarp_moves` on each move, but the field is sampled once for
-    the whole program (per-move sampling dominated the run time)."""
+    the whole program (per-move sampling dominated the run time). With ``plate`` (its X and Y
+    size), points off the build plate keep the slicer's height: they are the printer's own manoeuvres (Bambu's timelapse parking at
+    X-13, the wiper, the chute), not part of the print. A move the mapping leaves unchanged is kept
+    exactly as the slicer wrote it."""
     sel = [i for i, ln in enumerate(lines)
            if ln.move is not None and ln.move.layer >= only_layers_after
            and max(ln.move.z0, ln.move.z1) > field.z_base]  # planar core stays untouched
@@ -133,12 +137,19 @@ def unwarp_gcode(lines: list[Line], field, max_seg: float = 0.5, only_layers_aft
         return list(lines)
     moves = [lines[i].move for i in sel]
     n, P, first = subdivide(moves, max_seg)
-    zr = field.to_real(P[:, 0], P[:, 1], P[:, 2])
+    off = np.zeros(len(P), bool)
+    if plate is not None:
+        off = (P[:, 0] < 0) | (P[:, 0] > plate[0]) | (P[:, 1] < 0) | (P[:, 1] > plate[1])
+    zr = np.where(off, P[:, 2], field.to_real(P[:, 0], P[:, 1], P[:, 2]))
     piece_owner = np.repeat(np.arange(len(moves)), n)
     k0 = first[piece_owner] + (np.arange(piece_owner.size) - (np.cumsum(n) - n)[piece_owner])
     mid = 0.5 * (P[k0] + P[k0 + 1])
     e = np.array([m.e for m in moves], float)
     J = np.where(e[piece_owner] > 0, field.jacobian(mid[:, 0], mid[:, 1], mid[:, 2]), 1.0)
+    J = np.where(off[k0] & off[k0 + 1], 1.0, J)
+    changed = np.zeros(len(moves), bool)
+    np.logical_or.at(changed, np.repeat(np.arange(len(moves)), n + 1), np.abs(zr - P[:, 2]) > 1e-9)
+    np.logical_or.at(changed, piece_owner, np.abs(J - 1.0) > 1e-12)
     pe = (e[piece_owner] / n[piece_owner] * J).tolist()
     X, Y, Zr = P[:, 0].tolist(), P[:, 1].tolist(), zr.tolist()
     out: list[Line] = []
@@ -149,6 +160,11 @@ def unwarp_gcode(lines: list[Line], field, max_seg: float = 0.5, only_layers_aft
             out.append(ln)
             continue
         m, f = moves[j], int(first[j])
+        if not changed[j]:
+            out.append(ln)
+            piece += int(n[j])
+            j += 1
+            continue
         for k in range(int(n[j])):
             a, b = f + k, f + k + 1
             s = replace(m, x0=X[a], y0=Y[a], z0=Zr[a], x1=X[b], y1=Y[b], z1=Zr[b], e=pe[piece])

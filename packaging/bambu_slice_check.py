@@ -10,12 +10,60 @@ release. Exits non-zero, printing Bambu Studio's log, if any model fails.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 import time
 import zipfile
 from pathlib import Path
 
+
+def explain_contact(engine, job, sliced, at) -> None:
+    """Print the finished G-code around the deepest head contact: which slicer commands it came from."""
+    from anyplanar.io import bambu
+
+    captured = {}
+    real_check = engine.check_program
+
+    def spy(lines, *a, **k):
+        captured["lines"] = lines
+        return real_check(lines, *a, **k)
+
+    engine.check_program = spy
+    try:
+        engine.finish_text(job, bambu.read_plate_gcode(sliced, bambu.list_plates(sliced)[0]))
+    except engine.EngineError:
+        pass
+    finally:
+        engine.check_program = real_check
+    lines = captured.get("lines") or []
+    x, y, z = at
+
+    def dist(m):
+        return min(abs(m.x0 - x) + abs(m.y0 - y) + abs(m.z0 - z), abs(m.x1 - x) + abs(m.y1 - y) + abs(m.z1 - z))
+
+    near = sorted((dist(ln.move), i) for i, ln in enumerate(lines) if ln.move is not None and ln.modified
+                  and not ln.arc)[:3]
+    # one row per source line: its pieces (raw "") are folded into it
+    starts = [j for j, ln in enumerate(lines) if ln.raw or ln.move is None]
+    shown = set()
+    for d, i in near:
+        k = max(n for n, j in enumerate(starts) if j <= i)
+        if any(abs(k - q) < 12 for q in shown):
+            continue
+        shown.add(k)
+        print(f"--- around the contact (finished program line {i}, {d:.2f} mm from it) ---")
+        for n in range(max(0, k - 16), min(len(starts), k + 6)):
+            a, b = starts[n], (starts[n + 1] if n + 1 < len(starts) else len(lines))
+            ln = lines[a]
+            ms = [x.move for x in lines[a:b] if x.move is not None]
+            tag = ">>" if n == k else "  "
+            if ms and any(x.modified and not x.arc for x in lines[a:b]):
+                m0, m1 = ms[0], ms[-1]
+                print(f"{tag} {ln.raw[:60]:<60} [bent {m0.x0:.2f},{m0.y0:.2f},{m0.z0:.3f} -> "
+                      f"{m1.x1:.2f},{m1.y1:.2f},{m1.z1:.3f} e={sum(x.e for x in ms):.4f} {m0.feature} L{m0.layer}]")
+            else:
+                print(f"{tag} {ln.raw[:110]}")
 
 def main(argv: list[str]) -> int:
     if not argv:
@@ -53,6 +101,9 @@ def main(argv: list[str]) -> int:
         except engine.EngineError as e:
             failed += 1
             print(f"FAILED to finish: {e}")
+            m = re.search(r"nozzle at X(-?[\d.]+) Y(-?[\d.]+) Z(-?[\d.]+)", str(e))
+            if m:
+                explain_contact(engine, job, sliced, tuple(float(v) for v in m.groups()))
             continue
         res = job.meta["result"]
         with zipfile.ZipFile(out) as z:

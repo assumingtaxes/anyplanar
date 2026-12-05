@@ -422,6 +422,41 @@ def body_range(lines: list[G.Line]) -> tuple[int, int]:
     return start, end
 
 
+# comments that open the printer's end G-code (Bambu Studio / OrcaSlicer, PrusaSlicer, others)
+END_GCODE_MARKERS = ("MACHINE_END_GCODE_START", "FEATURE: CUSTOM", "TYPE:CUSTOM", "END GCODE", "END_GCODE",
+                     "END_PRINT")
+
+
+def tail_end(lines: list[G.Line], last: int, top_z: float, window: float = 1.0) -> int:
+    """Index of the last line of the print's tail: the wipe, retract and lift right after the last
+    extrusion (`last`) and before the printer's end G-code. Those moves still hover over the part
+    at the top layer's squashed height, so they are bent with the print: left alone, Bambu
+    Studio's wipe and spiral lift ("G3 Z.. P1") ran half a millimetre inside the curved top.
+
+    The tail stops at the end G-code's opening comment, at relative positioning, at any
+    extrusion, and at a move more than `window` above the top layer (a park lift), and never
+    splits an arc."""
+    end, arc_start = last, None
+    for i in range(last + 1, len(lines)):
+        ln = lines[i]
+        code = ln.raw.split(";", 1)[0].strip().upper()
+        if ln.raw.lstrip().startswith(";") and any(k in ln.raw.upper() for k in END_GCODE_MARKERS):
+            break
+        if code.startswith(("G91", "G28", "G29")):
+            break
+        m = ln.move
+        if m is None:
+            continue
+        if ln.arc and ln.raw:
+            arc_start = i
+        if (m.e > 0 and m.xy_length > 0) or max(m.z0, m.z1) > top_z + window:
+            if ln.arc and arc_start is not None:
+                end = arc_start - 1  # leave the whole arc to the end section
+            break
+        end = i
+    return end
+
+
 def raise_end_section(lines: list[G.Line], lift: float, z_base: float) -> list[G.Line]:
     """After the last printed layer the slicer's end sequence still uses squashed heights
     (e.g. Bambu's "G1 Z{max_layer_z + 0.5}"), which could drive the nozzle into the real,
@@ -494,6 +529,7 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
     field = shift_field(job.field(), dx, dy)
     progress("finish", 0.2, "Bending the layers back into curves")
     a, b = body_range(lines)
+    b = tail_end(lines, b, top_z)
     body = unwarp_gcode(lines[a:b + 1], field, max_seg=d["unwarp_max_segment_mm"], plate=PLATE_SIZE)
     lift = max(0.0, prep["real_top_z"] - prep["slicer_top_z"])
     lines = lines[:a] + body + raise_end_section(lines[b + 1:], lift, field.z_base)

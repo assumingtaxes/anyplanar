@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from anyplanar import engine, postprocess
+from anyplanar.io import gcode as G
 from anyplanar.integrations import bambu_studio as bs
 
 
@@ -168,3 +169,27 @@ def test_finish_creates_the_output_folder(prepared, home):
     sliced = bs.slice_model(app, prepared.dir / "warped.3mf", prepared.dir, prepared.options)
     out = engine.finish(prepared, sliced, home / "new" / "folder")
     assert out.exists() and out.parent == home / "new" / "folder"
+
+
+@pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
+def test_bambu_end_of_print_lift_follows_the_curved_top(home):
+    # After the last line Bambu Studio wipes, retracts and spiral-lifts (G3 Z... P1) before its
+    # end G-code. That tail must be bent with the print, not left at squashed heights: left
+    # alone, the spiral started half a millimetre inside the finished dome (first real run).
+    job = engine.Job.create(Path("data/models/dome.3mf"))
+    engine.analyze(job, engine.Options())
+    engine.prepare(job)
+    app = bs.SlicerApp("prusa", [shutil.which("prusa-slicer")], "prusa-slicer")
+    src = bs.slice_model(app, job.dir / "warped.3mf", job.dir, job.options).read_text().splitlines()
+    last = max(i for i, ln in enumerate(src) if ln.startswith("G1 X") and " E" in ln and " E-" not in ln)
+    x, y = (float(w[1:]) for w in src[last].split()[1:3])
+    z = max(float(ln[3:]) for ln in src[:last] if ln.startswith(";Z:"))
+    tail = ["; WIPE_START", "G1 F12000", f"G1 X{x - 0.4:.3f} Y{y:.3f} E-.2", f"G1 X{x - 0.8:.3f} Y{y:.3f} E-.2",
+            "; WIPE_END", "G1 E-.04 F1800", "G17", f"G3 Z{z + 0.4:.3f} I1.217 J0 P1 F30000", "M106 S0",
+            "; FEATURE: Custom", "; MACHINE_END_GCODE_START", f"G1 Z{z + 0.5:.3f} F900", "G1 X65 Y245 F12000"]
+    text, report = engine.finish_text(job, "\n".join(src[:last + 1] + tail + src[last + 1:]) + "\n")
+    assert report["check"]["ok"], report["check"]["problems"]
+    moves = [ln.move for ln in G.parse(text) if ln.move is not None]
+    k = max(i for i, m in enumerate(moves) if m.e > 0 and m.xy_length > 0)
+    lift = [m for m in moves[k + 1:] if m.z1 != m.z0]
+    assert lift and min(m.z0 for m in lift) >= moves[k].z1 - 0.05  # nothing goes down into the part

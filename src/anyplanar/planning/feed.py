@@ -40,7 +40,9 @@ def limit_move(m: Move, vz_max: float, max_vol_speed: float | None = None,
 def limit_program(lines: list[Line], vz_max: float, max_vol_speed: float | None = None) -> list[Line]:
     out = []
     for ln in lines:
-        if ln.move is None or not ln.modified:
+        # ln.arc: a piece of a slicer arc nothing has bent. It is written back as the slicer's own
+        # G2/G3; rewriting it here turned it into straight moves at stale heights.
+        if ln.move is None or not ln.modified or ln.arc:
             out.append(ln)
             continue
         nm = limit_move(ln.move, vz_max, max_vol_speed)

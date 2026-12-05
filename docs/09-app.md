@@ -137,6 +137,11 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
   height of a point off the plate, and the safety check judges only the moves anyplanar changed
   (`tests/test_integration.py::test_bambu_machine_moves_are_left_alone`). The first real Bambu
   Studio run failed the check on these moves before this was in place.
+- **The end of the print:** after the last line Bambu Studio wipes along it, retracts and lifts in a
+  small spiral (`G3 Z… P1`) before its end G-code. These moves still sit at the flat top layer's
+  height in the sliced file, so anyplanar bends them with the print (up to the end G-code's opening
+  comment, or a lift of more than 1 mm). Left flat, the spiral started half a millimetre inside the
+  dome's curved top (`test_bambu_end_of_print_lift_follows_the_curved_top`).
 - **Speed:** finishing a sliced file takes 2–5 s for the sample parts. The safety check evaluates the
   nozzle cone only at the cells the nozzle visits, and filters body boxes on a crop, skipping any box
   that sits above everything printed so far. Unwarp and edge polishing sample the layer field once for

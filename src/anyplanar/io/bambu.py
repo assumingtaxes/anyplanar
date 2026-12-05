@@ -35,11 +35,26 @@ def md5_upper(data: bytes) -> str:
     return hashlib.md5(data).hexdigest().upper()
 
 
+_MOVE_RE = re.compile(r"^G[0-3]\b([^;\n]*)", re.MULTILINE)
+_WORD_RE = re.compile(r"([ZE])(-?\d*\.?\d+)")
+
+
+def printed_height(gcode: str) -> float:
+    """Highest Z at which plastic is laid down: the height of the print. Not the end G-code's lift
+    (Bambu's "G1 Z{max_layer_z + 100}"), which is what the header's max_z_height doesn't count."""
+    z = top = 0.0
+    for m in _MOVE_RE.finditer(gcode):
+        words = dict(_WORD_RE.findall(m.group(1)))
+        if "Z" in words:
+            z = float(words["Z"])
+        if float(words.get("E", 0) or 0) > 0:
+            top = max(top, z)
+    return top
+
+
 def patch_header(gcode: str) -> str:
     """Update header fields that must match the new toolpaths (currently ``max_z_height``)."""
-    max_z = 0.0
-    for m in re.finditer(r"^G[01]\b[^;\n]*?Z(-?\d+\.?\d*)", gcode, flags=re.MULTILINE):
-        max_z = max(max_z, float(m.group(1)))
+    max_z = printed_height(gcode)
     head, sep, rest = gcode.partition("; HEADER_BLOCK_END")
     if not sep:
         return gcode

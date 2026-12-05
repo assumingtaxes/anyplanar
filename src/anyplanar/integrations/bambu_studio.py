@@ -228,9 +228,13 @@ def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Pat
         ini = paths.data_dir() / "process" / "prusaslicer_p1s_like.ini"
         return app.cmd + ["--export-gcode", "--load", str(ini), "--output", str(out), str(model)], out
     out = outdir / "sliced.gcode.3mf"
+    # --min-save leaves the (squashed) model out of the 3MF, like Bambu Studio's own "Export plate
+    # sliced file". Bambu Studio opens a 3MF without a model straight on Preview with its G-code,
+    # ready for "Print plate"; with the model in it, it opened as an unsliced project and re-sliced
+    # the flat shape as soon as Preview was clicked.
     cmd = app.cmd + ["--slice", "1", "--arrange", "0", "--orient", "0",
                      "--load-settings", f"{machine};{process}", "--load-filaments", str(fil),
-                     "--curr-bed-type", plate_type, "--outputdir", str(outdir),
+                     "--curr-bed-type", plate_type, "--min-save", "--outputdir", str(outdir),
                      "--export-3mf", out.name, str(model)]
     return cmd, out
 

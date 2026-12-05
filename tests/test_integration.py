@@ -50,8 +50,10 @@ def test_bambu_slice_command(home):
     # else with "Invalid option" (src/libslic3r/Config.cpp: cli_args, read_cli)
     flags = {c.split("=")[0] for c in cmd if c.startswith("--")}
     known = {"--" + k.replace("_", "-") for k in ("slice", "arrange", "orient", "load_settings", "load_filaments",
-                                                     "curr_bed_type", "outputdir", "export_3mf")}
+                                                     "curr_bed_type", "min_save", "outputdir", "export_3mf")}
     assert flags <= known, flags - known
+    # min_save is an on/off option: it takes no value, so the next word must be another flag
+    assert cmd[cmd.index("--min-save") + 1].startswith("--")
 
 
 def test_plate_names_are_bambu_bed_types():

@@ -108,15 +108,20 @@ def main(argv: list[str]) -> int:
         res = job.meta["result"]
         with zipfile.ZipFile(out) as z:
             names = z.namelist()
-            if i == 0:  # what Bambu Studio reads when it opens the file: is the plate marked as sliced?
+            # Bambu Studio opens a 3MF on Preview, ready for "Print plate", only if it holds no
+            # model (Plater::priv::load_files: model.objects.empty()); otherwise it re-slices.
+            objects = sum(z.read(n).count(b"<object ") for n in names if n.endswith(".model"))
+            header = z.read("Metadata/plate_1.gcode")[:4000].decode("utf-8", "replace")
+            height = re.search(r"; max_z_height: ([\d.]+)", header)
+            if i == 0:
                 print("files:", ", ".join(f"{n} ({z.getinfo(n).file_size})" for n in names))
-                for n in ("Metadata/model_settings.config", "Metadata/slice_info.config", "[Content_Types].xml",
-                          "_rels/.rels", "Metadata/_rels/model_settings.config.rels"):
-                    if n in names:
-                        text = z.read(n).decode("utf-8", "replace")
-                        print(f"--- {n} ---\n{text[:3000]}")
-                head = z.read("Metadata/plate_1.gcode").decode("utf-8", "replace")[:1500]
-                print(f"--- plate_1.gcode head ---\n{head}")
+                for n in names:
+                    if n.endswith(".model") or n == "Metadata/model_settings.config":
+                        print(f"--- {n} ---\n{z.read(n)[:1500].decode('utf-8', 'replace')}")
+        print(f"model objects in the 3MF: {objects}; header max_z_height: {height and height.group(1)}")
+        if objects:
+            failed += 1
+            print("FAILED: the finished file still holds the model, so Bambu Studio would re-slice it")
         print(f"finished -> {out.name}: safety check ok={res['check']['ok']}, "
               f"print time {res.get('print_time')}, {len(names)} files in the 3MF")
         if not res["check"]["ok"] or "Metadata/plate_1.gcode" not in names:

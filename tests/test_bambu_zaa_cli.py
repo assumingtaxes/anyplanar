@@ -51,3 +51,11 @@ def test_cli_inspect_and_plan(tmp_path, capsys):
     assert rep["top_relief_mm"] > 3.5 and 0 <= rep["conformal_fraction_of_top"] <= 1
     assert cli.main(["plan", str(p), "-o", str(tmp_path / "out")]) == 0
     assert (tmp_path / "out" / "warped.3mf").exists() and (tmp_path / "out" / "field.npz").exists()
+
+
+def test_header_height_is_the_printed_height_not_the_end_lift():
+    # Bambu's end G-code lowers the bed with "G1 Z{max_layer_z + 100}": that isn't the print's height
+    g = ("; HEADER_BLOCK_START\n; max_z_height: 5.40\n; HEADER_BLOCK_END\nG1 Z0.2\nG1 X5 Y5 E.5\n"
+         "G1 X6 Y6 Z6.97 E.02\nG1 X7 Y6 E.02\nG1 E-.8\nG1 Z7.4\nG1 Z106.96 F600\n")
+    assert bambu.printed_height(g) == 6.97
+    assert "; max_z_height: 6.97" in bambu.patch_header(g)

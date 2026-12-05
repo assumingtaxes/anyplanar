@@ -625,8 +625,14 @@ function wire() {
 
 wire();
 window.addEventListener('pywebviewready', () => refreshStatus().catch(() => {}));
-refreshStatus().then(() => {
-  // a model passed on the command line / dropped on the app icon arrives as #job=<id>
+// a model passed on the command line / dropped on the app icon arrives as #job=<id>, also while
+// the app is already open (a second launch hands its model over to this window)
+function openFromHash() {
   const m = location.hash.match(/job=([\w-]+)/);
-  if (m) { history.replaceState(null, '', location.pathname); openRecent(m[1]); }
-}).catch((e) => toast(e.message, 10000));
+  if (!m) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (S.busy) { toast('anyplanar is still working on this model. Open the other one when it\u2019s done.', 8000); return; }
+  openRecent(m[1]);
+}
+window.addEventListener('hashchange', openFromHash);
+refreshStatus().then(openFromHash).catch((e) => toast(e.message, 10000));

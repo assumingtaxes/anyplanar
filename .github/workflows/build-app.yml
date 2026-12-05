@@ -70,7 +70,8 @@ jobs:
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          & $iscc packaging/windows/anyplanar.iss
+          $ver = (Select-String -Path src/anyplanar/__init__.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$ver" packaging/windows/anyplanar.iss
       - name: Package (macOS)
         if: startsWith(matrix.name, 'macos')
         run: ditto -c -k --keepParent dist/anyplanar.app "dist/anyplanar-${{ matrix.name }}.zip"

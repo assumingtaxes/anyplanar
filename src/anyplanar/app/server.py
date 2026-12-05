@@ -123,6 +123,8 @@ class App:
         self.lock = threading.Lock()
         self.last_seen = time.time()
         self.port = 0
+        # set by the launcher: bring this instance's window forward, optionally opening a job
+        self.on_focus = None
 
     def run(self, kind: str, job_id: str | None, fn) -> Task:
         t = Task(kind, job_id)
@@ -526,6 +528,23 @@ def api_open_output(h: Handler, query):
     h.json({"opened": str(output_dir())})
 
 
+def api_focus(h: Handler, query):
+    """Another launch of anyplanar hands over to this one: bring the window forward and open the
+    model it was given, if any. The caller waits for the answer, so a window that can't come forward
+    (a frozen one) makes it start a fresh instance instead."""
+    model = h.body_json().get("model")
+    job_id, error = None, None
+    if model:
+        try:
+            job_id = engine.Job.create(Path(model)).id
+        except (engine.EngineError, OSError) as e:
+            error = str(e)
+    if h.app.on_focus is None:
+        return h.fail("no window to bring forward", 409)
+    h.app.on_focus(job_id)
+    h.json({"focused": True, "job": job_id, "error": error})
+
+
 def api_reveal(h: Handler, jid: str, query):
     f = result_path(engine.Job.open(jid))
     bs.reveal(f)
@@ -541,6 +560,7 @@ ROUTES = [
     (r"/api/samples/(\w+)", "POST", api_sample),
     (r"/api/import", "POST", api_import_any),
     (r"/api/open-output", "POST", api_open_output),
+    (r"/api/focus", "POST", api_focus),
     (r"/api/tasks/(\w+)", "GET", api_task),
     (r"/api/jobs/([\w\-]+)", "GET", api_job),
     (r"/api/jobs/([\w\-]+)/preview", "GET", api_preview),

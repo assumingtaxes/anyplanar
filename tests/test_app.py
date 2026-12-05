@@ -103,3 +103,47 @@ def test_make_it_smooth_end_to_end(server):
     sliced = next((paths.jobs_dir() / job["id"] / "slice").glob("*.gcode"))
     task = wait(server, call(server, "/api/import", "POST", sliced.read_bytes(), {"X-Filename": "x.gcode"})[1])
     assert task["state"] == "done" and task["job"] == job["id"]
+
+
+def test_desktop_api_exposes_only_methods():
+    # pywebview walks every public attribute of the js_api object into the page; a public window
+    # reference made it crawl the native window, which froze the app on Windows
+    from anyplanar.app.launcher import DesktopApi
+
+    api = DesktopApi()
+    api._window = object()
+    public = [n for n in dir(api) if not n.startswith("_")]
+    assert public and all(callable(getattr(api, n)) for n in public)
+
+
+def test_second_launch_hands_over_to_the_open_window(server, tmp_path):
+    from anyplanar.app import launcher
+
+    assert not launcher._hand_over(None)  # nothing open yet
+    focused = []
+    server.on_focus = focused.append
+    f = launcher._instance_file()
+    f.write_text(json.dumps({"pid": 0, "port": server.port, "token": server.token}))
+    assert launcher._hand_over(None) and focused == [None]
+    model = next(p for p in (paths.data_dir() / "models").rglob("*") if p.suffix.lower() in (".stl", ".3mf"))
+    assert launcher._hand_over(str(model))
+    assert (paths.jobs_dir() / focused[1] / "job.json").exists()
+    # an instance without a window, a wrong token or a closed port: start normally instead
+    server.on_focus = None
+    assert not launcher._hand_over(None)
+    server.on_focus = focused.append
+    f.write_text(json.dumps({"pid": 0, "port": server.port, "token": "wrong"}))
+    assert not launcher._hand_over(None)
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free = s.getsockname()[1]
+    f.write_text(json.dumps({"pid": 0, "port": free, "token": server.token}))
+    assert not launcher._hand_over(None, timeout=2)
+    # the file belongs to whoever wrote it: another instance's entry is left alone on exit
+    launcher._release_instance()
+    assert f.exists()
+    launcher._claim_instance(server)
+    launcher._release_instance()
+    assert not f.exists()

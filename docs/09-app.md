@@ -50,6 +50,9 @@ From source: `pip install -e ".[app]"`, then run `anyplanar-app` (or `python -m 
 
 The **Print paths** view shows the bent layers of the finished file; the slider steps through them.
 
+anyplanar runs once at a time: opening it again while it's open brings the open window forward, and a
+model opened with it (for example dropped on its icon) appears there.
+
 ### Settings in the panel
 
 | setting | what it does |
@@ -80,6 +83,7 @@ The **Print paths** view shows the bent layers of the finished file; the slider 
 | *Safety check failed, so no print file was made* | The finished file would have let the print head touch the part. Nothing was saved. Try *Careful* mode, or tilt the part in your CAD so the curved surface faces up more. |
 | *The sliced part doesn't match the prepared model* | The part was moved, turned or scaled in Bambu Studio, or other parts were on the plate. Slice the squashed model exactly as it came out. |
 | *This part doesn't fit on the P1S plate* | The model is larger than 256 × 256 mm, often because it was exported in the wrong units. |
+| The window freezes or shows *Not responding* (seen with 0.1.0 on Windows, fixed in 0.1.1) | Close the stuck window (Windows offers *Close the program*), or end **anyplanar** in Task Manager → Processes, then open it again. Install the latest release over the old one; the installer offers to close a copy that's still running. If it happens again, please send `app.log` (below): a window that hasn't finished loading after 45 s writes what each part of the app was doing into it. |
 
 Where anyplanar keeps its files:
 
@@ -90,7 +94,8 @@ Where anyplanar keeps its files:
 
 Each job folder holds the original model, the analysis, the squashed model, the slicer command and log,
 and the result. `postprocess.log` records every run of the Bambu Studio hook; `app.log` holds errors from
-the windowed app.
+the windowed app (one line per start, with the version). `instance.json` tells a second launch where the
+open window is; it's removed when anyplanar closes.
 
 ## How it's built
 
@@ -98,6 +103,8 @@ the windowed app.
 anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
  └─ app/launcher.py   native window (pywebview: WebView2 / WKWebView) or the default browser;
                       "--postprocess" makes the same executable the Bambu Studio hook
+                      one instance: a second launch asks the open one to come forward
+                      (POST /api/focus, found through instance.json) and exits
      └─ app/server.py   local HTTP server on 127.0.0.1, random port, per-session token
          ├─ app/web/    index.html · app.js · viewer.js (three.js) · style.css
          ├─ engine.py   jobs: create → analyze → prepare → finish (shared with CLI and hook)
@@ -117,7 +124,13 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
 - **API:** `GET /api/status`, `POST /api/jobs` (raw file body, `X-Filename`), `POST /api/samples/<id>`,
   `POST /api/jobs/<id>/analyze|options|make|prepare|import|open|reveal`, `GET /api/jobs/<id>`,
   `/preview`, `/toolpaths`, `/download/warped|result`, `GET /api/tasks/<id>` (progress of long steps),
-  `GET|POST /api/settings`, `POST /api/import` (sliced file → matching job), `POST /api/heartbeat`.
+  `GET|POST /api/settings`, `POST /api/import` (sliced file → matching job), `POST /api/heartbeat`,
+  `POST /api/focus` (a second launch hands over to the open window).
+- **The native window:** pywebview exposes every public attribute of the `js_api` object to the page and
+  walks into attribute objects from a background thread. `DesktopApi` keeps its window reference private
+  (`_window`): in 0.1.0 a public `window` attribute made pywebview crawl the native Windows form, which
+  could freeze the window and keep a closed app's process alive. The launcher also ends the process
+  outright once the window closes, so nothing lingers.
 - **Speed:** finishing a sliced file takes 2–5 s for the sample parts. The safety check evaluates the
   nozzle cone only at the cells the nozzle visits, and filters body boxes on a crop, skipping any box
   that sits above everything printed so far. Unwarp and edge polishing sample the layer field once for
@@ -131,5 +144,5 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
 | PyInstaller build starts, serves the page, analyses a sample, hook passes unrelated G-code through | **tested** on Linux; Windows/macOS run the same smoke test in CI (`packaging/smoke_test.py`) |
 | Bambu Studio command-line slice (flags, `--curr_bed_type`, `result.json` errors, placement with `--arrange 0`) | written from Bambu Studio's source, **not yet run against a real install** |
 | editable project 3MF + `post_process` hook inside Bambu Studio | written from Bambu Studio's source, **not yet run** (marked beta in the app) |
-| native window (pywebview) and file dialogs on Windows/macOS | **not yet run**; the browser fallback is what was tested |
+| native window (pywebview) and file dialogs on Windows/macOS | opened on Windows by a user with 0.1.0, which froze on the next launch; the fix in 0.1.1 is **not yet confirmed on Windows**. The single-instance handover is tested in the browser mode (`tests/test_app.py`) |
 | an actual print | **not yet**: follow [07-validation-plan.md](07-validation-plan.md) for the first prints |

@@ -78,7 +78,9 @@ The practice models print in minutes, so change one thing per print and compare.
    raise *Top skin*. The low end of the ramp is where the layers are thinnest.
 2. **Grip vs Smooth.** Print the ramp once with each at the defaults. Smooth irons up and down the
    slope; plastic only goes down on the downhill strokes, where the trailing edge of the tip
-   smooths it in.
+   smooths it in. It is slower: about 10 minutes of ironing on the ramp against Grip's 5½, and
+   30–45 minutes on the dome and the wave, whose whole top is ironed (estimates; the print time
+   shown includes it).
 3. **Smooth, one setting at a time:**
    - still rough or grainy: lower *Flow* (8 %, then 5 %), or slow down (15 mm/s);
    - fine lines still visible: closer *Line spacing* (0.08–0.1 mm) or a little more *Press* (0.07 mm);

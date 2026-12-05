@@ -133,17 +133,34 @@ boundaries in slicer space), identity below z_b so the first layers and the bed 
 
    *Smooth* (`smooth_ironing`): for each run of the slicer's ironing (first to last printing ironing
    move within one layer), the area it covered (its lines on a 0.05 mm grid, gaps closed) is ironed
-   again with anyplanar's own lines. The fall line comes from the layer field's target top on a
-   0.5 mm grid; cells are put into 8 direction classes (22.5° apart; a slope-weighted 3 × 3
-   majority keeps patches from splintering; flat cells join the main class) and each class is ironed
-   with straight lines at its slope-weighted mean fall-line angle, back and forth, `spacing` apart,
-   in 0.25 mm pieces. Each point is at max(printed height under the opening, printed height under
+   again with anyplanar's own lines along the fall line, which comes from the layer field's target
+   top. How the lines are laid depends on how much the fall lines over the area agree
+   (slope-weighted coherence of the doubled fall-line angle, 1 for a ramp or a roof):
+   - **≥ 0.9, the top slopes one way** (the ramp): cells are put into 8 direction classes (22.5°
+     apart; a slope-weighted 3 × 3 majority keeps patches from splintering; flat cells join the main
+     class) and each class is ironed with straight lines at its slope-weighted mean fall-line angle,
+     back and forth, `spacing` apart, in 0.25 mm pieces.
+   - **below, it curves every way** (waves, domes): evenly spaced streamlines of the slope (Jobard
+     & Lefer 1997) on a 0.25 mm slope grid: each line is traced down and up the slope from its seed
+     (RK2, 0.1 mm steps) until it leaves the area, turns back by more than 60° (a valley or ridge
+     reached across a flat spot, where a line keeps its direction), or comes within half the
+     spacing of another line; new seeds go `spacing` beside every other point of the lines already
+     there, and any area left more than 1.5 spacings from a line is seeded afresh. Lines shorter
+     than 0.6 mm are dropped. Each point's flow is scaled by the gap to the lines either side
+     (0.5–2 × spacing), so where lines bunch up or fan out the plastic per area stays the setting's.
+     Lines are taken nearest end first; the hop to the next is lifted 0.1 mm off the top (it would
+     mark the ironed lines if it slid across them). The 8-class straight lines this replaced on
+     the wave (0.1.6) left a petal-shaped patchwork on the print: each patch caught the light its
+     own way, with seams and line ends between them.
+
+   Each point is at max(printed height under the opening, printed height under
    the flat − press), so on flat tops it irons at the top's own height and on slopes the uphill
    edge presses `press`. Printed heights count each bead as 0.42 mm wide. Flow per area is
    flow × layer height, like the slicer's. Where the slope holds the opening above the surface,
    plastic would come out unpressed on uphill strokes (the touching edge is ahead of the opening),
-   so it is all laid on the downhill strokes, where the touching edge trails and smooths it in.
-   Neighbouring lines are joined by an ironing turn; other jumps lift by 0.4 mm over the printed
+   so it is laid on the downhill strokes, where the touching edge trails and smooths it in: the
+   share moves over gradually, from none where the opening touches to all of it where it is held
+   0.02 mm off, so no edge shows where the slope crosses that line. Straight lines are joined by an ironing turn; other jumps lift by 0.4 mm over the printed
    top (retracting when longer than 2 mm). The run ends where the slicer's ended, with its feed
    rate, so its wipe and retraction carry on unchanged.
 5. **Travel**: v0 relies on the slicer's z-hop (in slicer space, unwarped to real space) — adequate for the

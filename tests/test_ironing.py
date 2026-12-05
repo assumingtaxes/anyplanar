@@ -160,6 +160,57 @@ def test_smooth_ironing_raises_the_slicers_wipe_after_it():
     assert (w[0].x1, w[0].e) == (end.x1 - 0.5, -0.76) and out[-3].raw == "; CHANGE_LAYER"
 
 
+def _bump(x, y):
+    """A low dome: the fall lines point every way (17 deg at its foot)."""
+    return 7.0 - 0.04 * ((np.asarray(x) - 105.0) ** 2 + (np.asarray(y) - 105.0) ** 2)
+
+
+def _bump_program():
+    top, iron = [], []
+    for y in np.arange(100.0, 110.01, 0.4):  # the printed top, in 0.5 mm pieces
+        for x in np.arange(100.0, 109.51, 0.5):
+            top.append(G.Line("", G.Move(x, y, _bump(x, y), x + 0.5, y, _bump(x + 0.5, y), e=0.02,
+                                         feature="Top surface", layer=0)))
+    for k, x in enumerate(np.arange(101.0, 109.01, 0.15)):  # the slicer's ironing, bent
+        ys = np.arange(101.0, 109.01, 0.5)
+        ys = ys if k % 2 == 0 else ys[::-1]
+        for ya, yb in zip(ys, ys[1:]):
+            iron.append(G.Line("", G.Move(x, ya, _bump(x, ya), x, yb, _bump(x, yb), e=0.001, f=1800,
+                                          feature="Ironing", layer=0), modified=True))
+    return top + iron
+
+
+def test_smooth_ironing_bends_with_a_top_that_slopes_every_way():
+    # The wave printed with 0.1.6 showed petals: the top was split by slope direction into
+    # patches of straight lines, each catching the light its own way. Lines that bend with the
+    # slope change direction smoothly instead.
+    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=20, press=PRESS)
+    out, info = smooth_ironing(_bump_program(), R, surface=_bump, cfg=cfg)
+    assert info.get("curved")
+    iron = [m for m in _ironing(out) if m.f == cfg.speed * 60 and m.xy_length > 0]
+    seg = np.array([[(m.x0, m.y0), (m.x1, m.y1)] for m in iron])
+    d = seg[:, 1] - seg[:, 0]
+    L = np.hypot(d[:, 0], d[:, 1])
+    mid = seg.mean(axis=1) - 105.0
+    g = -0.08 * mid  # the slope's direction
+    s = np.hypot(g[:, 0], g[:, 1])
+    cos = np.abs((d * g).sum(axis=1)) / (L * np.maximum(s, 1e-9))
+    sloped = s > 0.05
+    assert (L * (cos > math.cos(math.radians(10))))[sloped].sum() > 0.95 * L[sloped].sum()
+    # every point of the area is under the flat of the tip on some line
+    pts = np.concatenate([seg[:, 0] + t * d for t in np.linspace(0, 1, 4)])
+    grid = np.stack(np.meshgrid(np.arange(101.5, 108.5, 0.1), np.arange(101.5, 108.5, 0.1)), -1).reshape(-1, 2)
+    from scipy.spatial import cKDTree
+    assert cKDTree(pts).query(grid)[0].max() < R
+    # the setting's plastic per area, where the lines bunch up and where they fan out
+    e = sum(m.e for m in iron if m.e > 0) * math.pi * 0.875 ** 2
+    assert e / 64.0 == pytest.approx(cfg.flow * cfg.layer_h, rel=0.1)
+    # on the top: the flat's highest point presses at most PRESS
+    for m in iron:
+        rim = _bump(m.x1, m.y1) + R * 0.08 * math.hypot(m.x1 - 105.0, m.y1 - 105.0)
+        assert m.z1 >= rim - PRESS - 0.04
+
+
 def _ramp(tmp_path, monkeypatch, **opts):
     monkeypatch.setenv("ANYPLANAR_HOME", str(tmp_path / "home"))
     job = engine.Job.create(Path("data/models/ramp.3mf"))

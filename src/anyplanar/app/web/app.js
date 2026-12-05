@@ -310,7 +310,7 @@ function renderReview() {
 const IRONING_HELP = {
   off: 'A slow extra pass over the curved top. Adds print time.',
   grip: 'Bambu Studio\'s ironing, bent onto the curve: flatter, with a fine grippy texture.',
-  smooth: 'anyplanar\'s own ironing, straight up and down the slopes: the smoothest top.',
+  smooth: 'anyplanar\'s own ironing, up and down the slopes, bending with curved tops. Smoothest on ramps; slow on large curved tops.',
 };
 
 function slider(key, value, min, max, step, unit, label) {

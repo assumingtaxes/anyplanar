@@ -160,3 +160,11 @@ def test_bambu_machine_moves_are_left_alone(prepared, home):
     for ln in parks:
         z_word = [w for w in ln.split() if w.startswith("Z")]
         assert not z_word or round(float(z_word[0][1:]), 2) in zs, ln
+
+
+@pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
+def test_finish_creates_the_output_folder(prepared, home):
+    app = bs.SlicerApp("prusa", [shutil.which("prusa-slicer")], "prusa-slicer")
+    sliced = bs.slice_model(app, prepared.dir / "warped.3mf", prepared.dir, prepared.options)
+    out = engine.finish(prepared, sliced, home / "new" / "folder")
+    assert out.exists() and out.parent == home / "new" / "folder"

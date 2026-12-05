@@ -553,7 +553,12 @@ def finish(job: Job, sliced: str | Path, out_dir: Path | None = None, progress: 
         else:
             text = sliced.read_text(encoding="utf-8", errors="replace")
         out_text, report = finish_text(job, text, progress)
-        out_dir = out_dir or paths.output_dir()
+        out_dir = Path(out_dir or paths.output_dir())
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise EngineError(f"Couldn't save the print file in {out_dir} ({e.strerror or e}). "
+                              "Choose another folder in Settings.") from e
         if is_3mf:
             out = unique_path(out_dir, f"{job.name}_smooth", ".gcode.3mf")
             bambu.write_gcode_3mf(sliced, out_text, out, plate=plates[0])

@@ -315,6 +315,34 @@ def test_a_flat_crown_is_ironed_one_way():
         assert abs(m.x1 - m.x0) < math.sin(math.radians(10)) * m.xy_length
 
 
+def _egg(x, y):
+    """The wave sample's top, an egg crate: peaks, pits and saddles."""
+    return 5.0 + 2.0 * np.sin(2 * np.pi * np.asarray(x) / 40.0) * np.cos(2 * np.pi * np.asarray(y) / 40.0)
+
+
+def test_lines_that_close_on_themselves_stop():
+    # On the wave, the slicer's direction (here along X) and the fall line, blended where the top
+    # flattens, closed into loops: down a slope, across the flat pit, up the slope beside and back
+    # across the flat peak. Lines went round them for metres, and Smooth ironing took 173 minutes
+    # in Bambu Studio's estimate. A line now stops where it comes back to itself.
+    top, iron = [], []
+    for y in np.arange(0.0, 20.01, 0.4):
+        for x in np.arange(0.0, 19.51, 0.5):
+            top.append(G.Line("", G.Move(x, y, _egg(x, y), x + 0.5, y, _egg(x + 0.5, y), e=0.02,
+                                         feature="Top surface", layer=0)))
+    for k, y in enumerate(np.arange(1.0, 19.01, 0.15)):
+        xs = np.arange(1.0, 19.01, 0.5)
+        xs = xs if k % 2 == 0 else xs[::-1]
+        for xa, xb in zip(xs, xs[1:]):
+            iron.append(G.Line("", G.Move(xa, y, _egg(xa, y), xb, y, _egg(xb, y), e=0.001, f=1800,
+                                          feature="Ironing", layer=0), modified=True))
+    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=20, press=PRESS)
+    _, info = smooth_ironing(top + iron, R, surface=_egg, cfg=cfg)
+    assert info.get("curved")
+    # about one line per spacing over the 18 x 18 mm ironed (it was 8 times that)
+    assert 0.85 < info["length_mm"] * cfg.spacing / (18 * 18) < 1.1
+
+
 def test_the_last_run_blends_into_the_one_before():
     # A later pass of curved layers (the Dome's middle) is ironed by the last run. It irons a band
     # around the pass too, its plastic fading out across it while the run before fades in: the

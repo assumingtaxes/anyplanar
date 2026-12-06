@@ -240,11 +240,11 @@ in reach instead of about 35 %. The wave, the ramp (turned), the rim and slope_s
    - **below, it curves every way** (waves, domes): evenly spaced streamlines of the slope (Jobard
      & Lefer 1997) on a 0.25 mm slope grid: each line is traced down and up the slope from its seed
      (RK2, 0.1 mm steps) until it leaves the area, turns back by more than 60° (a valley or ridge
-     reached across a flat spot), or comes within 2/3 of the spacing of another line; new seeds go
-     `spacing` beside every other point of the lines already there, and any area left more than 1.5
-     spacings from a line is seeded afresh. Lines shorter than 0.6 mm are dropped. Where lines run
-     together (up a dome) they end at 2/3 of the spacing and part to 4/3 before a new one starts
-     between, so they are `spacing` apart on average. With half (0.1.9) they were 0.5–1 × spacing
+     reached across a flat spot), or comes within 2/3 of the spacing of another line (or of itself,
+     below); new seeds go `spacing` beside every other point of the lines already there, and any
+     area left more than 1.5 spacings from a line is seeded afresh. Lines shorter than 0.6 mm are
+     dropped. Where lines run together (up a dome) they end at 2/3 of the spacing and part to 4/3
+     before a new one starts between, so they are `spacing` apart on average. With half (0.1.9) they were 0.5–1 × spacing
      apart: 10 % more line to iron on the TPU Dome. The 8-class straight lines this replaced on the wave
      (0.1.6) left a petal-shaped patchwork on the print: each patch caught the light its own way,
      with seams and line ends between them.
@@ -257,7 +257,15 @@ in reach instead of about 35 %. The wave, the ramp (turned), the rim and slope_s
      smoothstep of the slope. A smooth blend of a fan of lines into parallel ones must leave two
      points where the directions cancel (a line field's index is conserved); lines stop short of
      them, and they are ironed by the lines beside them (the Dome: two spots about 0.5 × 0.3 mm,
-     ironed only by the edge of the flat on either side).
+     ironed only by the edge of the flat on either side). A blend is not the slope of any top, so
+     its lines can also close on themselves. On the wave a line ran down a slope, across the flat
+     pit at its foot (the slicer's way), up the slope beside it and back across the flat peak: a loop
+     about 9 × 18 mm. 0.1.10's first build traced lines round such loops up to its step limit, 10 m
+     each way, and Smooth ironed the wave for 173 minutes in Bambu Studio's estimate (182 m of
+     line). A line now also stops where it comes back within 2/3 of the spacing of its
+     own earlier points, more than twice that plus a step back along it, so only a line that has
+     turned back on itself. The wave's lines come to 27.6 m, as without the blend (27.7 m), and
+     the Dome's are unchanged.
 
      *Downhill only* (0.1.10). Where the slope holds the opening off the top, only downhill strokes
      smooth the plastic in (below). Up to 0.1.9 the lines took turns, and only the downhill ones got

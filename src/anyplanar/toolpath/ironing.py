@@ -400,14 +400,14 @@ def _streamlines(mask, x0, y0, res, surface, spacing: float, step: float = 0.1, 
     """Evenly spaced lines along the fall line over the mask (Jobard & Lefer's streamlines).
 
     Each line follows the slope both ways from its seed until it leaves the area, turns sharply,
-    or comes within ``test * spacing`` of another line; new seeds go ``spacing`` beside the lines
-    already there. Where lines run together (up a dome) they end at 2/3 of the spacing and part
-    to 4/3 of it before a new one starts between, so they are ``spacing`` apart on average.
-    With ``phi0`` the lines run that way where the top is flatter than ``crown[0]``
-    and along the fall line where it is steeper than ``crown[1]``, turning smoothly between (the
-    two directions are blended as doubled angles, so a line and its reverse are the same); without
-    it, on flat spots (peaks, pits, saddles) a line keeps its direction. Points are ``step *
-    keep_every`` apart; a line's direction (which end is first) means nothing."""
+    or comes within ``test * spacing`` of another line or of itself (where it closes a loop); new
+    seeds go ``spacing`` beside the lines already there. Where lines run together (up a dome) they
+    end at 2/3 of the spacing and part to 4/3 of it before a new one starts between, so they are
+    ``spacing`` apart on average. With ``phi0`` the lines run that way where the top is flatter
+    than ``crown[0]`` and along the fall line where it is steeper than ``crown[1]``, turning
+    smoothly between (the two directions are blended as doubled angles, so a line and its reverse
+    are the same); without it, on flat spots (peaks, pits, saddles) a line keeps its direction.
+    Points are ``step * keep_every`` apart; a line's direction (which end is first) means nothing."""
     fx0, fy0, g, GX, GY = _slope_field(mask, x0, y0, res, surface)
     gny, gnx = GX.shape
     GXl, GYl, M = GX.tolist(), GY.tolist(), mask.tolist()
@@ -440,6 +440,19 @@ def _streamlines(mask, x0, y0, res, surface, spacing: float, step: float = 0.1, 
                         return True
         return False
 
+    def loops(px, py, s, mine):
+        """True where a line comes back near itself, more than a short arc from here: the
+        blended directions can close into loops (on the wave: down a slope, across the flat pit,
+        up the slope beside and back across the flat peak) and a line would go round and round."""
+        cx, cy = int(px // cell), int(py // cell)
+        d2, arc = d_test * d_test, 2 * d_test + step
+        for i in (cx - 1, cx, cx + 1):
+            for j in (cy - 1, cy, cy + 1):
+                for qx, qy, qs in mine.get((i, j), ()):
+                    if abs(qs - s) > arc and (qx - px) ** 2 + (qy - py) ** 2 < d2:
+                        return True
+        return False
+
     def heading(px, py, prev):
         """The line direction at a point, the way that agrees with ``prev``; None where the
         blended directions cancel (the line can't go on)."""
@@ -463,8 +476,10 @@ def _streamlines(mask, x0, y0, res, surface, spacing: float, step: float = 0.1, 
             dx, dy = math.cos(a), math.sin(a)
         return (dx, dy) if dx * prev[0] + dy * prev[1] >= 0 else (-dx, -dy)
 
-    def trace(px, py, prev, own):
-        pts = []
+    def trace(px, py, prev, own, mine, ds):
+        """Follow the directions from a seed one way; ``mine`` holds the line's own points with
+        their distance along it from the seed (``ds`` a step: + ahead, - back)."""
+        pts, s = [], 0.0
         for _ in range(100000):
             d1 = heading(px, py, prev)
             if d1 is None:
@@ -472,10 +487,11 @@ def _streamlines(mask, x0, y0, res, surface, spacing: float, step: float = 0.1, 
             d2 = heading(px + 0.5 * step * d1[0], py + 0.5 * step * d1[1], d1)
             if d2 is None or d2[0] * prev[0] + d2[1] * prev[1] < 0.5:
                 break  # turned sharply: a flat spot, or where the blended directions meet
-            qx, qy = px + step * d2[0], py + step * d2[1]
-            if not inside(qx, qy) or near(qx, qy, d_test, own):
+            qx, qy, s = px + step * d2[0], py + step * d2[1], s + ds
+            if not inside(qx, qy) or near(qx, qy, d_test, own) or loops(qx, qy, s, mine):
                 break
             pts.append((qx, qy))
+            mine.setdefault((int(qx // cell), int(qy // cell)), []).append((qx, qy, s))
             px, py, prev = qx, qy, d2
         return pts
 
@@ -494,8 +510,9 @@ def _streamlines(mask, x0, y0, res, surface, spacing: float, step: float = 0.1, 
         if d is None:
             tried.add(key)
             return False
-        ahead = trace(sx, sy, d, own)
-        back = trace(sx, sy, (-d[0], -d[1]), own)
+        mine = {(int(sx // cell), int(sy // cell)): [(sx, sy, 0.0)]}
+        ahead = trace(sx, sy, d, own, mine, step)
+        back = trace(sx, sy, (-d[0], -d[1]), own, mine, -step)
         pts = back[::-1] + [(sx, sy)] + ahead
         if (len(pts) - 1) * step < min_len:
             tried.add(key)

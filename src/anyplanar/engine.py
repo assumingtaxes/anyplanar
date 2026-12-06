@@ -211,7 +211,8 @@ def choose_rotation(mesh: Mesh, head: ToolheadModel, allowance: float, step: int
 def shift_field(field: ColumnRampField, dx: float, dy: float) -> ColumnRampField:
     g = field.target.grid
     tg = HeightField(Grid(g.x0 + dx, g.y0 + dy, g.res, g.nx, g.ny), field.target.z)
-    return ColumnRampField(tg, field.z_base, field.z_top_slicer, field.nominal_h, field.report, stages=field.stages)
+    return ColumnRampField(tg, field.z_base, field.z_top_slicer, field.nominal_h, field.report, stages=field.stages,
+                           skin=field.skin, jmin=field.jmin, jmax=field.jmax)
 
 
 def _b64(a: np.ndarray) -> str:
@@ -333,7 +334,8 @@ def analyze(job: Job, options: Options | None = None, progress: Progress = _noop
     # the rest is printed) more curved layers over the middle alone, printed after the rest
     field = build_field(hf, head, allowance, d["nominal_layer_height_mm"], d["min_layer_thickness_mm"],
                         d["max_layer_thickness_mm"], first_layer_h=d["first_layer_height_mm"],
-                        smooth_sigma_mm=d["envelope_smoothing_sigma_mm"], max_passes=int(d.get("max_curved_passes", 2)))
+                        smooth_sigma_mm=d["envelope_smoothing_sigma_mm"], max_passes=int(d.get("max_curved_passes", 2)),
+                        skin_mm=options.top_skin_mm)
     T = field.top.z  # the top the curved layers reach in the end
     valid = ~np.isnan(hf.z)
     clamp = np.where(valid, hf.z - T, np.nan)
@@ -439,37 +441,51 @@ def fall_line(field) -> tuple[float | None, float]:
     return math.degrees(0.5 * math.atan2(s, c)) % 180.0, math.hypot(c, s) / float(w.sum())
 
 
-def top_shell_layers(field, skin_mm: float, layer_h: float) -> int:
-    """Solid top layers for the squashed slice, so the top is at least ``skin_mm`` thick where the
-    curved layers are thinnest. Bent layers keep their count but not their thickness: where the
-    top is low (the ramp's low end), layers can be squeezed to a fifth of their slicer height,
-    and five top layers there made a 0.2 mm skin with the infill showing through (first ramp
-    print). Counted down from the top in every column: through a later pass's layers first
-    (near its edge they are few and thin, so the skin there reaches into the pass below), then
-    the first pass's. At least the vendor profile's count; at most MAX_TOP_SHELL_LAYERS."""
-    from .integrations.bambu_studio import vendor_top_shell_layers
+THIN_SKIN_SHARE, THIN_SKIN_MIN_MM = 0.4, 0.4  # the solid top where the even skin can't be held
 
+
+def top_shell_layers(field, skin_mm: float, layer_h: float) -> int:
+    """Solid top layers for the squashed slice. The slicer makes the same number everywhere, and
+    bent layers keep their count but not their thickness, so the count comes from the layer map:
+    in every column, how many slicer layers under its top reach how deep in real space.
+
+    Where the top holds the even skin (``skin_mm`` in layers of exactly ``layer_h``) that is
+    ``skin_mm / layer_h``, and the solid top is just ``skin_mm`` thick: before the even skin the
+    count had to cover the thinnest layers anywhere (the Dome: 13, 1 to 3.5 mm of solid; the ramp
+    turned on the plate: 29, up to 6 mm), which made curved tops far stiffer than the rest of the
+    part (TPU prints).
+    Where it can't be held (a later pass's thin rim, a part too thin for the skin) the count
+    reaches at least ``THIN_SKIN_SHARE`` of the skin, and ``THIN_SKIN_MIN_MM``: five 0.04 mm
+    layers there let the infill show through (first ramp print). At most MAX_TOP_SHELL_LAYERS."""
+    even = max(1, int(math.ceil(skin_mm / layer_h - 1e-6)))
     ok = np.isfinite(field.target.z)
-    base = vendor_top_shell_layers()
     if not ok.any() or field.z_top_slicer <= field.z_base:
-        return base
-    T = field.target.z[ok]
-    j1 = np.clip((T - field.z_base) / (field.z_top_slicer - field.z_base), 0.02, 1.0)
-    need = np.zeros(T.shape)
-    left = np.full(T.shape, float(skin_mm))  # skin still to find below what is counted
-    for th, b in reversed(field.stages):
-        th, b = np.nan_to_num(np.asarray(th, float)[ok]), np.nan_to_num(np.asarray(b, float)[ok])
-        on = (b > 1e-9) & (left > 0)
-        j = np.where(on, th / np.where(on, b, 1.0), 1.0)
-        enough = on & (th >= left)
-        need = np.where(enough, need + np.ceil(left / (layer_h * np.maximum(j, 0.02)) - 1e-6), need)
-        need = np.where(on & ~enough, need + np.ceil(b / layer_h - 1e-6), need)
-        left = np.where(enough, 0.0, np.where(on, left - th, left))
-    need = need + np.where(left > 0, np.ceil(left / (layer_h * j1) - 1e-6), 0.0)
-    return int(min(MAX_TOP_SHELL_LAYERS, max(base, int(need.max()))))
+        return even
+    X, Y = field.target.grid.centers()
+    x, y = X[ok], Y[ok]
+    R, S = field._chain(x, y)
+    top, ztop = R[-1], S[-1]
+    thin = min(skin_mm, max(THIN_SKIN_MIN_MM, THIN_SKIN_SHARE * skin_mm))
+    want = np.where(top - field.to_real(x, y, ztop - even * layer_h) >= skin_mm - 1e-6, 0.0, thin)
+    left = want > 0
+    n = even
+    while left.any() and n < MAX_TOP_SHELL_LAYERS:
+        idx = np.flatnonzero(left)
+        reached = top[idx] - field.to_real(x[idx], y[idx], ztop[idx] - n * layer_h) >= want[idx] - 1e-6
+        left[idx[reached]] = False
+        if left.any():
+            n += 1
+    return int(min(MAX_TOP_SHELL_LAYERS, n))
+
+
 def prepare(job: Job, progress: Progress = _noop) -> Path:
     if job.meta.get("status") not in ("analyzed", "prepared", "done", "failed") or not (job.dir / "field.npz").exists():
         raise EngineError("Analyse the model first.")
+    planned = job.meta.get("field", {}).get("skin_target_mm")
+    if planned is None or abs(float(planned) - job.options.top_skin_mm) > 1e-9:
+        # the even top skin is part of the layer plan (and jobs from before it have none): plan
+        # the layers again for the skin asked for
+        analyze(job, job.options, progress)
     d = defaults()
     field = job.field()
     progress("plan", 0.2, "Planning curved layers")
@@ -674,10 +690,12 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
         cfg = ironing.SmoothSettings(spacing=options.iron_spacing_mm, flow=options.iron_flow_percent / 100.0,
                                      speed=options.iron_speed_mm_s, press=options.iron_press_mm,
                                      layer_h=d["nominal_layer_height_mm"], filament_d=fil["diameter_mm"],
-                                     retract=_retraction(text, fil.get("retraction_mm")))
-        # the last run also irons the whole of a later pass, its stepped rim included
+                                     retract=_retraction(text, fil.get("retraction_mm")),
+                                     z_speed=d["speeds_mm_s"]["z_max"])
+        # the last run also irons the whole of a later pass, its stepped rim included, and blends
+        # into the run before it across a band around it
         lines, smooth = ironing.smooth_ironing(lines, tip_r, surface=lambda x, y: field.top_at(x, y), cfg=cfg,
-                                               last_area=field.later_passes_area())
+                                               blend=field.later_passes_blend())
         ironing_moves = smooth["moves"]
     elif ironing_moves:  # grip, or a file the user sliced with ironing on
         progress("finish", 0.6, "Ironing the curved top")

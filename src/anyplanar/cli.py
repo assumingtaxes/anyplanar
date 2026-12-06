@@ -72,7 +72,8 @@ def cmd_plan(a) -> int:
     hf = rasterize_upper_envelope(mesh, res=res)
     field = build_field(hf, head, d["layer_allowance_mm"], d["nominal_layer_height_mm"], d["min_layer_thickness_mm"],
                         d["max_layer_thickness_mm"], first_layer_h=d["first_layer_height_mm"],
-                        smooth_sigma_mm=d["envelope_smoothing_sigma_mm"], max_passes=int(d.get("max_curved_passes", 2)))
+                        smooth_sigma_mm=d["envelope_smoothing_sigma_mm"], max_passes=int(d.get("max_curved_passes", 2)),
+                        skin_mm=a.top_skin)
     fine = (field.needs_detail, d.get("mesh_refine_detail_edge_mm", 0.25)) if field.passes > 1 else None
     refined = refine_mesh(mesh, d["mesh_refine_max_edge_mm"], z_range=(field.z_base, np.inf), fine=fine)
     warped = warp_mesh(refined, field)
@@ -117,6 +118,7 @@ def main(argv=None) -> int:
     p.add_argument("model")
     p.add_argument("-o", "--out", default="out")
     p.add_argument("--head")
+    p.add_argument("--top-skin", type=float, default=1.0, help="top skin printed in even 0.2 mm layers (mm)")
     p.set_defaults(fn=cmd_plan)
     p = sub.add_parser("unwarp", help="map sliced warped G-code back to real space")
     p.add_argument("sliced", help=".gcode or .gcode.3mf produced by slicing warped.3mf")

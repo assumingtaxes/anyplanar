@@ -35,7 +35,7 @@ def _field(name: str, safety: str = "careful", **kw):
 
 @pytest.fixture(scope="module")
 def dome():
-    return _field("dome")
+    return _field("dome", skin_mm=1.0)
 
 
 def test_the_dome_middle_gets_a_second_pass_that_reaches_it(dome):
@@ -64,8 +64,7 @@ def test_two_pass_field_maps_both_ways(dome, tmp_path):
     # dz/dz' between knots is what unwarp scales extrusion by
     fd = np.diff(zr, axis=1) / np.diff(zs)[None, :]
     J = f.jacobian(X[:, :-1], Y[:, :-1], 0.5 * (Z[:, 1:] + Z[:, :-1]))
-    knots, _, _ = f._knots(x, y)
-    edges = [np.full(len(x), f.z_base), np.full(len(x), f.z_top_slicer)] + [Z0 + s for _, Z0, _, s in knots]
+    _, edges = f._chain(x, y)  # the knots in slicer space (the even skin adds some)
     away = np.ones(fd.shape, bool)
     for e in edges:
         away &= ~((Z[:, :-1] < e[:, None]) & (Z[:, 1:] > e[:, None]))
@@ -97,17 +96,63 @@ def test_a_pass_the_head_would_not_clear_is_dropped(monkeypatch):
     assert f.report["dropped_passes"]["passes"] == 2
 
 
-def test_the_top_skin_is_thick_enough_through_the_second_pass(dome):
+def test_the_top_skin_is_even_and_thick_enough_through_the_second_pass(dome):
     S, _, f = dome
     skin = 1.0
+    assert f.skin == pytest.approx(skin)  # the Dome is thick enough for the whole skin
     n = engine.top_shell_layers(f, skin, H)
+    assert n == 5  # 1 mm in 0.2 mm layers: 13 before the even skin (1 to 3.5 mm of solid top)
     ok = np.isfinite(S.z) & (S.z - f.top.z <= 0.05)  # where the layers reach the top
     X, Y = S.grid.centers()
     x, y = X[ok], Y[ok]
     _, T_end, Z_end = f._knots(x, y)
-    under = f.to_real(x, y, Z_end - n * H)  # the bottom of the top n slicer layers
-    assert np.all(T_end - under >= skin - 1e-6)
-    assert n < engine.MAX_TOP_SHELL_LAYERS
+    depth = T_end - f.to_real(x, y, Z_end - n * H)  # how deep the top n slicer layers reach
+    assert np.all(depth >= engine.THIN_SKIN_MIN_MM - 1e-6)
+    th, b = f.stages[0]
+    held = fieldmod.split_skin(f.skin, th.shape, [(th, b)], f.jmin, f.jmax)[1]
+    rim = (b > 1e-9) & (held < skin - 1e-6)  # the second pass's rim: too thin to hold the skin
+    on_rim = rim[ok]
+    assert np.mean(np.abs(depth[~on_rim] - skin) < 1e-6) > 0.95  # exactly the skin almost everywhere
+    # and in layers of exactly 0.2 mm: each of the top five is the top lowered by whole layers
+    even = ~on_rim & (np.abs(depth - skin) < 1e-6)
+    for k in range(1, n + 1):
+        zk = f.to_real(x[even], y[even], Z_end[even] - k * H)
+        assert np.allclose(T_end[even] - zk, k * H, atol=1e-6)
+
+
+def test_the_even_skin_moves_the_squash_below_it():
+    # The wave in one pass: the top 1 mm in 0.2 mm layers everywhere, the layers under it
+    # between the thinnest and thickest the P1S prints
+    S, _, f = _field("wave", skin_mm=1.0)
+    assert f.passes == 1 and f.skin == pytest.approx(1.0) and f.report["feasible"]
+    ok = np.isfinite(S.z)
+    X, Y = S.grid.centers()
+    x, y = X[ok], Y[ok]
+    R, Z = f._chain(x, y)
+    assert np.allclose(R[2] - R[1], 1.0) and np.allclose(Z[2] - Z[1], 1.0)  # the skin, at J = 1
+    J = (R[1] - R[0]) / (Z[1] - Z[0])  # the band under it
+    assert J.min() >= H_MIN / H - 1e-6 and J.max() <= H_MAX / H + 1e-6
+    assert engine.top_shell_layers(f, 1.0, H) == 5
+
+
+def test_a_part_too_thin_for_the_skin_gets_a_thinner_one():
+    # The ramp's low end is 2 mm thick under a 9 mm rise: its layers are squashed already, with
+    # no room under an even skin. It keeps its layers, and the solid top still reaches 0.4 mm.
+    S, _, f = _field("ramp", skin_mm=1.0)
+    assert f.skin == 0.0 and f.report["skin_target_mm"] == 1.0
+    n = engine.top_shell_layers(f, 1.0, H)
+    assert 5 <= n < 21  # 21 before: 1 mm at the low end, up to 6 mm of solid at the high end
+    ok = np.isfinite(S.z) & (S.z - f.top.z <= 0.05)
+    X, Y = S.grid.centers()
+    _, T_end, Z_end = f._knots(X[ok], Y[ok])
+    assert np.all(T_end - f.to_real(X[ok], Y[ok], Z_end - n * H) >= engine.THIN_SKIN_MIN_MM - 1e-6)
+
+
+def test_the_second_pass_has_an_even_number_of_layers(dome):
+    # solid fill turns 90 degrees every layer: an even count lays the middle's top lines the same
+    # way as those around it (the TPU Dome in 0.1.9 had seven, and its top lines crossed at the edge)
+    _, _, f = dome
+    assert f.report["stages"][0]["layers"] % 2 == 0
 
 
 def test_mesh_gets_short_edges_where_the_second_pass_ends():

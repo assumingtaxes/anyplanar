@@ -156,12 +156,11 @@ def process_overrides(options, prepared: dict | None = None) -> dict[str, str]:
     # what the filament asks for (TPU: gyroid infill)
     o.update({k: str(v) for k, v in filament(getattr(options, "filament", None)).get("slicer_overrides", {}).items()
               if not k.startswith("_")})
-    # never fewer top layers than the vendor profile: the skin gets thinner where layers are bent
-    want = max(int(o.get("top_shell_layers", "4")), int(prepared.get("top_shell_layers") or 0))
-    if vendor_top_shell_layers() >= want:
-        o.pop("top_shell_layers", None)
-    else:
-        o["top_shell_layers"] = str(want)
+    # exactly the solid top layers anyplanar counted for the bent layers (engine.top_shell_layers:
+    # the top skin the user chose); the vendor's minimum top thickness counts slicer millimetres,
+    # which mean nothing once the layers are bent, so it is off
+    o["top_shell_layers"] = str(int(prepared.get("top_shell_layers") or o.get("top_shell_layers", "4")))
+    o["top_shell_thickness"] = "0"
     if prepared.get("infill_direction") is not None:
         o["infill_direction"] = f"{float(prepared['infill_direction']):g}"
     o["sparse_infill_density"] = f"{int(options.infill_percent)}%"
@@ -185,8 +184,9 @@ def flat_overrides(options, prepared: dict | None = None) -> dict[str, str]:
     o = {k: str(v) for k, v in filament(getattr(options, "filament", None)).get("slicer_overrides", {}).items()
          if not k.startswith("_")}
     want = int(prepared.get("top_shell_layers") or 0)
-    if want > vendor_top_shell_layers():
+    if want:  # the top skin the user chose, in flat layers (the vendor's minimum thickness off)
         o["top_shell_layers"] = str(want)
+        o["top_shell_thickness"] = "0"
     o["sparse_infill_density"] = f"{int(options.infill_percent)}%"
     o["enable_support"] = "1" if options.supports else "0"
     o["ironing_type"] = "top" if getattr(options, "ironing", "off") != "off" else "no ironing"
@@ -284,7 +284,7 @@ def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Pat
                  "--ironing-spacing", "0.15", "--ironing-speed", "30"] if iron else []
         prepared = prepared or {}
         if prepared.get("top_shell_layers"):
-            extra += ["--top-solid-layers", str(max(int(prepared["top_shell_layers"]), vendor_top_shell_layers()))]
+            extra += ["--top-solid-layers", str(int(prepared["top_shell_layers"])), "--top-solid-min-thickness", "0"]
         if prepared.get("infill_direction") is not None:
             extra += ["--fill-angle", f"{float(prepared['infill_direction']):g}"]
         if filament and filament.get("kind") != "PLA":

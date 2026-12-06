@@ -4,6 +4,7 @@ nozzle's flat tip doesn't dig its uphill edge into the printed top."""
 
 import math
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -252,6 +253,102 @@ def test_smooth_ironing_bends_with_a_top_that_slopes_every_way():
         assert m.z1 >= rim - PRESS - 0.04
 
 
+def _plastic_per_area(moves, x0=100.0, size=10.0, res=0.02, flat=0.3):
+    """Ironing plastic per area (um of a layer), smeared over the tip's flat, on a grid."""
+    from scipy import ndimage
+    n = int(size / res)
+    grid = np.zeros((n, n))
+    for m in moves:
+        if not (m.e > 0 and m.xy_length > 0):
+            continue
+        k = max(2, int(math.ceil(m.xy_length / (0.5 * res))))
+        t = (np.arange(k) + 0.5) / k
+        ix = ((m.x0 + (m.x1 - m.x0) * t - x0) / res).astype(int)
+        iy = ((m.y0 + (m.y1 - m.y0) * t - x0) / res).astype(int)
+        ok = (ix >= 0) & (ix < n) & (iy >= 0) & (iy < n)
+        np.add.at(grid, (iy[ok], ix[ok]), m.e * math.pi * 0.875 ** 2 / k)
+    kk = int(round(flat / res))
+    yy, xx = np.mgrid[-kk:kk + 1, -kk:kk + 1]
+    disc = (xx * xx + yy * yy <= kk * kk).astype(float)
+    sm = ndimage.convolve(grid, disc / disc.sum(), mode="constant") / (res * res) * 1000
+    Y, X = np.mgrid[0:n, 0:n]
+    return sm, x0 + (X + 0.5) * res, x0 + (Y + 0.5) * res
+
+
+def test_curved_tops_are_ironed_downhill_with_even_plastic():
+    # On the TPU Dome (0.1.9) neighbouring lines often went the same way, and only downhill strokes
+    # got plastic: it came out in bands a few lines wide, from half to one and a half times the
+    # setting, felt as ridges down the slope. Now every line is ironed downhill and gets its own.
+    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=20, press=PRESS)
+    out, info = smooth_ironing(_bump_program(), R, surface=_bump, cfg=cfg)
+    moves = _ironing(out)
+    printing = [m for m in moves if m.e > 0 and m.xy_length > 0]
+    uphill = [m for m in printing if m.z1 > m.z0 + 0.02 * m.xy_length]
+    # uphill only on the crown, where the slope doesn't hold the tip off (the 0.3 mm flat rises
+    # 0.024 r mm on this bump, under the 0.05 mm press inside r 2.1 mm): it irons the same either way
+    assert len(uphill) <= 0.02 * len(printing)
+    assert max(math.hypot(m.x0 - 105.0, m.y0 - 105.0) for m in uphill) < 2.1
+    sm, X, Y = _plastic_per_area(printing)
+    r = np.hypot(X - 105.0, Y - 105.0)
+    v = sm[(r > 1.0) & (r < 3.6)]
+    nominal = cfg.flow * cfg.layer_h * 1000
+    # each point gets the plastic for the top nearest it, so it comes out even where lines fan
+    # out or end too (by the gaps beside the lines: 5% short on average, thin bands to 0.8)
+    assert abs(v.mean() - nominal) < 0.03 * nominal
+    assert np.percentile(v, 5) > 0.88 * nominal and np.percentile(v, 95) < 1.1 * nominal
+    # the nozzle glides back up each line clear of the top, outside the ironing brackets
+    glides = [m for m in moves if m.f == cfg.travel_speed * 60 and m.xy_length > 0]
+    assert info["climbs"] > 100 and glides
+    assert min(m.z1 - _bump(m.x1, m.y1) for m in glides) > 0.09
+
+
+def test_a_flat_crown_is_ironed_one_way():
+    # The fall line turns fast near a top's highest point: lines along it ran into the crown from
+    # every side (the TPU Dome's star). Below a few degrees of slope the lines turn to the
+    # slicer's direction instead (here along Y).
+    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=20, press=PRESS)
+    out, _ = smooth_ironing(_bump_program(), R, surface=_bump, cfg=cfg)
+    crown = [m for m in _ironing(out) if m.f == cfg.speed * 60 and m.xy_length > 0.05
+             and math.hypot(0.5 * (m.x0 + m.x1) - 105.0, 0.5 * (m.y0 + m.y1) - 105.0) < 0.25]
+    assert len(crown) >= 5
+    for m in crown:
+        assert abs(m.x1 - m.x0) < math.sin(math.radians(10)) * m.xy_length
+
+
+def test_the_last_run_blends_into_the_one_before():
+    # A later pass of curved layers (the Dome's middle) is ironed by the last run. It irons a band
+    # around the pass too, its plastic fading out across it while the run before fades in: the
+    # two runs blend instead of both stopping at the pass's edge (the TPU Dome's ring).
+    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=20, press=PRESS)
+    prog = _bump_program()
+    top = [ln for ln in prog if ln.move.feature != "Ironing"]
+    iron = [ln for ln in prog if ln.move.feature == "Ironing"]
+    later = [G.Line("", replace(ln.move, layer=1), modified=True) for ln in iron
+             if math.hypot(0.5 * (ln.move.x0 + ln.move.x1) - 105, 0.5 * (ln.move.y0 + ln.move.y1) - 105) < 2.0]
+    ring = [ln for ln in iron if math.hypot(0.5 * (ln.move.x0 + ln.move.x1) - 105,
+                                             0.5 * (ln.move.y0 + ln.move.y1) - 105) >= 1.8]
+    pause = G.Line("", G.Move(110, 110, 8, 110, 110, 8, e=0.0, layer=1))
+    rr = lambda x, y: np.hypot(np.asarray(x) - 105.0, np.asarray(y) - 105.0)  # noqa: E731
+    weight = lambda x, y: np.clip((3.5 - rr(x, y)) / 1.5, 0.0, 1.0)  # noqa: E731
+    blend = (lambda x, y: weight(x, y) > 0, weight, (101.5, 101.5, 108.5, 108.5))
+    out, info = smooth_ironing(top + ring + [pause] + later, R, surface=_bump, cfg=cfg, blend=blend)
+    assert info["runs"] == 2
+    moves = [ln.move for ln in out if ln.move is not None and ln.move.feature == "Ironing"]
+    first = [m for m in moves if m.layer == 0 and m.e > 0]
+    last = [m for m in moves if m.layer == 1 and m.e > 0]
+    mid = lambda ms: rr([0.5 * (m.x0 + m.x1) for m in ms], [0.5 * (m.y0 + m.y1) for m in ms])  # noqa: E731
+    assert mid(first).min() > 1.9  # the run before leaves the later pass alone
+    assert mid(last).max() > 3.2  # the last run reaches across the band
+    nominal = cfg.flow * cfg.layer_h * 1000
+    a, X, Y = _plastic_per_area(first)
+    b, _, _ = _plastic_per_area(last)
+    r = rr(X, Y)
+    band = (r > 2.4) & (r < 3.0)
+    assert 0.2 * nominal < np.median(a[band]) < 0.8 * nominal  # each lays part of it there
+    assert 0.2 * nominal < np.median(b[band]) < 0.8 * nominal
+    assert np.median((a + b)[band]) == pytest.approx(nominal, rel=0.2)  # together, the setting
+
+
 def _bracketed(prog):
     """Bambu Studio's way: M1031 S1 before each ironing path, S0 after it."""
     out, inside = [], False
@@ -352,12 +449,14 @@ def test_ramp_smooth_top_lines_and_ironing_run_down_the_slope(tmp_path, monkeypa
 @pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
 def test_ramp_top_skin_is_thick_where_the_layers_are_thin(tmp_path, monkeypatch):
     # The ramp's low end is 2 mm high: its curved layers are squeezed to 0.035 mm, and the first
-    # print showed the infill through the 5-layer top there.
+    # print showed the infill through the 5-layer top there (0.18 mm). Too thin for an even skin,
+    # it gets enough layers for 0.4 mm of solid there; 1 mm (29 layers, up to 6 mm at the high end)
+    # made the top far stiffer than the sides.
     job, src = _ramp(tmp_path, monkeypatch)
     k = job.meta["prepared"]["top_shell_layers"]
     f = job.field()
     j_min = (np.nanmin(f.target.z) - f.z_base) / (f.z_top_slicer - f.z_base)
-    assert k * 0.2 * j_min >= 1.0 - 1e-6 and k <= engine.MAX_TOP_SHELL_LAYERS
+    assert k * 0.2 * j_min >= engine.THIN_SKIN_MIN_MM - 1e-6 and k < 20
     layers = {ln.move.layer for ln in G.parse(src) if ln.move is not None
               and ln.move.feature in ("Solid infill", "Top solid infill") and ln.move.e > 0}
     assert len(layers) >= k  # PrusaSlicer got the count

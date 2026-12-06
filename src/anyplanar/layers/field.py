@@ -41,6 +41,12 @@ may be (``h_min``): its tier in slicer space slopes down to the tier below inste
 wall, and each of its layers ends where it meets the surface, in a step ``h_min`` high. The
 general, multi-patch, time-ordered field (a QP like CurviSlicer's restricted to vertical warps)
 is specified in docs/05-algorithms.md.
+
+**Even top skin.** The top ``skin`` mm of every column is printed in layers exactly ``h`` thick
+(``J = 1``), each the surface lowered by a whole number of layers: the top looks and feels the
+same everywhere, and the layers that are squashed or stretched are the ones under the skin. In a
+column the last pass it has holds as much of the skin as its own layers allow (on a later pass's
+thin rim: none, so the skin fades in as the pass thickens); the pass below holds the rest.
 """
 
 from __future__ import annotations
@@ -65,6 +71,37 @@ def _fill_nearest(a: np.ndarray) -> np.ndarray:
     return a[tuple(idx)]
 
 
+def split_skin(skin, shape, stages, jmin: float, jmax: float) -> list:
+    """How much of the top skin (``J = 1``, real = slicer thickness) each pass holds, per point:
+    ``[pass 1, pass 2, ...]``. ``stages`` are the later passes' (real, slicer) thicknesses there.
+    The last pass a point has takes as much as keeps the rest of its layers inside
+    ``[jmin, jmax]``, the pass below the rest."""
+    left = np.full(shape, float(skin))
+    out = []
+    for t, b in reversed(stages):
+        if skin <= 0 or jmin >= 1.0 or jmax <= 1.0:
+            out.append(np.zeros(shape))
+            continue
+        on = b > 1e-9
+        most = np.where(t <= b, (t - jmin * b) / (1.0 - jmin), (jmax * b - t) / (jmax - 1.0))
+        sk = np.where(on, np.clip(np.minimum(left, most), 0.0, np.minimum(t, b)), 0.0)
+        out.append(sk)
+        left = left - sk
+    return [np.clip(left, 0.0, None)] + out[::-1]
+
+
+def _piecewise(v, A, B):
+    """``v`` mapped from chain ``A`` to chain ``B`` (lists of per-point knot heights, rising):
+    straight between knots, the identity below the first (``A[0] == B[0]``), shifted above the
+    last. A piece with no length in ``A`` maps to its start."""
+    out = B[-1] + (v - A[-1])
+    for i in range(len(A) - 2, -1, -1):  # each piece overwrites the ones above it
+        da = A[i + 1] - A[i]
+        k = np.where(da > 1e-12, (B[i + 1] - B[i]) / np.where(da > 1e-12, da, 1.0), 0.0)
+        out = np.where(v <= A[i + 1], B[i] + (v - A[i]) * k, out)
+    return np.where(v <= A[0], v, out)
+
+
 @dataclass
 class ColumnRampField:
     target: HeightField  # T(x, y): the top of pass 1, NaN outside the part
@@ -74,6 +111,9 @@ class ColumnRampField:
     report: dict = field(default_factory=dict)
     # later passes: (real thickness, slicer thickness) per grid cell, both 0 outside the pass
     stages: list = field(default_factory=list)
+    skin: float = 0.0  # top skin printed at J = 1 (mm)
+    jmin: float = 0.4  # the thinnest and thickest layers, as multiples of h
+    jmax: float = 1.4
 
     def __post_init__(self):
         self._T = _fill_nearest(self.target.z.copy())  # extend laterally so walls map smoothly
@@ -117,44 +157,44 @@ class ColumnRampField:
     def z_top_slicer_final(self) -> float:
         return float(self.z_top_slicer + sum(float(b.max()) for _, b in self._stages))
 
-    def _scale(self, T):
-        return (T - self.z_base) / (self.z_top_slicer - self.z_base)  # = J inside the band
+    def _chain(self, x, y):
+        """Per point, the knots ``(real z, slicer z')`` of its column from ``z_b`` up, joined by
+        straight pieces: pass 1's band, its share of the top skin, then each later pass's band
+        and skin share. Returns the two lists of knot heights."""
+        T = np.asarray(self.T_at(x, y), float)
+        zb = np.full(T.shape, float(self.z_base))
+        Z = np.full(T.shape, float(self.z_top_slicer))
+        st = [(np.asarray(self._at(th, x, y), float), np.asarray(self._at(b, x, y), float)) for th, b in self._stages]
+        sk = split_skin(self.skin, T.shape, st, self.jmin, self.jmax)
+        # pass 1's skin can't take the whole band (thin parts, where the skin was cut to fit)
+        s1 = np.minimum(sk[0], np.maximum(np.minimum(T, Z) - zb - 1e-6, 0.0))
+        R, S = [zb, T - s1, T], [zb.copy(), Z - s1, Z]
+        r, z = T, Z
+        for (t, b), s in zip(st, sk[1:]):
+            R += [r + t - s, r + t]
+            S += [z + b - s, z + b]
+            r, z = r + t, z + b
+        return R, S
 
     def _knots(self, x, y):
-        """Per point: [(T_k, Z'_k, real thickness, slicer thickness)] for passes 2.."""
-        T = self.T_at(x, y)
-        Z = np.full(np.shape(T), float(self.z_top_slicer))
-        out = []
-        for th, b in self._stages:
-            t, s = self._at(th, x, y), self._at(b, x, y)
-            out.append((T, Z, t, s))
-            T, Z = T + t, Z + s
-        return out, T, Z
+        """Per point: [(T_k, Z'_k, real thickness, slicer thickness)] for passes 2.., and the last
+        top in real and slicer space."""
+        R, S = self._chain(x, y)
+        out = [(R[i], S[i], R[i + 2] - R[i], S[i + 2] - S[i]) for i in range(2, len(R) - 1, 2)]
+        return out, R[-1], S[-1]
 
     # --- the warp ---------------------------------------------------------------------
     def to_slicer(self, x, y, z) -> np.ndarray:
         """Real z -> slicer z'."""
         x, y, z = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float), np.asarray(z, float))
-        knots, T_end, Z_end = self._knots(x, y)
-        out = Z_end + (z - T_end)  # above the last top
-        for T0, Z0, t, s in reversed(knots):  # each piece overwrites the ones above it
-            k = np.where(t > 1e-12, s / np.where(t > 1e-12, t, 1.0), 0.0)
-            out = np.where(z <= T0 + t, Z0 + (z - T0) * k, out)
-        T = self.T_at(x, y)
-        out = np.where(z <= T, self.z_base + (z - self.z_base) / self._scale(T), out)
-        return np.where(z <= self.z_base, z, out)
+        R, S = self._chain(x, y)
+        return _piecewise(z, R, S)
 
     def to_real(self, x, y, zs) -> np.ndarray:
         """Slicer z' -> real z."""
         x, y, zs = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float), np.asarray(zs, float))
-        knots, T_end, Z_end = self._knots(x, y)
-        out = T_end + (zs - Z_end)
-        for T0, Z0, t, s in reversed(knots):
-            j = np.where(s > 1e-12, t / np.where(s > 1e-12, s, 1.0), 0.0)
-            out = np.where(zs <= Z0 + s, T0 + (zs - Z0) * j, out)
-        T = self.T_at(x, y)
-        out = np.where(zs <= self.z_top_slicer, self.z_base + (zs - self.z_base) * self._scale(T), out)
-        return np.where(zs <= self.z_base, zs, out)
+        R, S = self._chain(x, y)
+        return _piecewise(zs, S, R)
 
     # --- persistence (plan -> slice -> unwarp may run in separate processes) -----------
     def save(self, path) -> None:
@@ -164,27 +204,30 @@ class ColumnRampField:
             extra = {"stage_t": np.stack([th for th, _ in self._stages]),
                      "stage_b": np.stack([b for _, b in self._stages])}
         np.savez_compressed(path, T=self.target.z, grid=np.array([g.x0, g.y0, g.res, g.nx, g.ny], float),
-                            params=np.array([self.z_base, self.z_top_slicer, self.nominal_h], float), **extra)
+                            params=np.array([self.z_base, self.z_top_slicer, self.nominal_h, self.skin,
+                                             self.jmin, self.jmax], float), **extra)
 
     @classmethod
     def load(cls, path) -> "ColumnRampField":
         from ..geometry.heightfield import Grid
         d = np.load(path)
         x0, y0, res, nx, ny = d["grid"]
-        zb, zt, h = d["params"]
+        p = [float(v) for v in d["params"]]
+        zb, zt, h = p[:3]
+        skin, jmin, jmax = p[3:6] if len(p) >= 6 else (0.0, 0.4, 1.4)  # fields saved before 0.1.10
         stages = list(zip(d["stage_t"], d["stage_b"])) if "stage_t" in d.files else []
         return cls(HeightField(Grid(float(x0), float(y0), float(res), int(nx), int(ny)), d["T"]),
-                   float(zb), float(zt), float(h), stages=stages)
+                   zb, zt, h, stages=stages, skin=skin, jmin=jmin, jmax=jmax)
 
     def jacobian(self, x, y, zs) -> np.ndarray:
         """dz/dz' (real layer thickness / slicer layer thickness) at slicer-space points."""
         x, y, zs = np.broadcast_arrays(np.asarray(x, float), np.asarray(y, float), np.asarray(zs, float))
-        knots, _, _ = self._knots(x, y)
+        R, S = self._chain(x, y)
         out = np.ones(np.shape(zs))
-        for T0, Z0, t, s in reversed(knots):
-            j = np.where(s > 1e-12, t / np.where(s > 1e-12, s, 1.0), 0.0)
-            out = np.where(zs <= Z0 + s, j, out)
-        out = np.where(zs <= self.z_top_slicer, self._scale(self.T_at(x, y)), out)
+        for i in range(len(S) - 2, -1, -1):
+            ds = S[i + 1] - S[i]
+            j = np.where(ds > 1e-12, (R[i + 1] - R[i]) / np.where(ds > 1e-12, ds, 1.0), 0.0)
+            out = np.where(zs <= S[i + 1], j, out)
         return np.where(zs <= self.z_base, 1.0, out)
 
     def detail_mask(self, margin_cells: int = 2) -> np.ndarray:
@@ -229,6 +272,30 @@ class ColumnRampField:
         return in_area, (g.x0 + cols.min() * g.res, g.y0 + rows.min() * g.res,
                          g.x0 + (cols.max() + 1) * g.res, g.y0 + (rows.max() + 1) * g.res)
 
+    def later_passes_blend(self, band_mm: float = 1.5):
+        """For ironing across the edge of the later passes: ``(in_area(x, y), weight(x, y),
+        (x0, y0, x1, y1))``, or None. ``weight`` is 1 on the later passes and falls to 0 across a
+        band ``band_mm`` wide around them, on the part; ``in_area`` is where it is above 0. The
+        band is reachable once everything is printed: around the later passes the top is the
+        first pass's, which the head reaches with the whole finished part in place."""
+        m = self.later_passes_mask(margin_cells=0)
+        if not m.any():
+            return None
+        g = self.target.grid
+        dist = distance_transform_edt(~m) * g.res
+        w = np.where(m, 1.0, np.clip(1.0 - (dist - 0.5 * g.res) / band_mm, 0.0, 1.0))
+        w = np.where(m | np.isfinite(self.target.z), w, 0.0)
+        rows, cols = np.nonzero(w > 0)
+
+        def weight(x, y):
+            return np.clip(np.asarray(self._at(w, x, y), float), 0.0, 1.0)
+
+        def in_area(x, y):
+            return weight(x, y) > 1e-3
+
+        return in_area, weight, (g.x0 + cols.min() * g.res, g.y0 + rows.min() * g.res,
+                                 g.x0 + (cols.max() + 1) * g.res, g.y0 + (rows.max() + 1) * g.res)
+
     def needs_detail(self, x, y) -> np.ndarray:
         """:meth:`detail_mask` at points (off the grid: no)."""
         if getattr(self, "_detail", None) is None:
@@ -242,11 +309,15 @@ class ColumnRampField:
 
 
 def build_column_ramp(target: HeightField, nominal_h: float, h_min: float, h_max: float,
-                      first_layer_h: float = 0.2, smooth_sigma_mm: float = 0.0) -> ColumnRampField:
+                      first_layer_h: float = 0.2, smooth_sigma_mm: float = 0.0,
+                      skin_mm: float = 0.0) -> ColumnRampField:
     """Choose z_b (as high as possible) and Z' so that J stays in [h_min/h, h_max/h].
 
     With D = T_max - T_min and band height B = T_min - z_b, feasibility requires
-    ``B >= D * J_min / (J_max - J_min)`` (see docs/05-algorithms.md §2.3).
+    ``B >= D * J_min / (J_max - J_min)`` (see docs/05-algorithms.md §2.3). The top ``skin_mm`` of
+    every column is printed at J = 1 (the even top skin), so the band that takes up the curve
+    ends that much lower: z_b moves down by the skin. On a part too thin for that, the skin is
+    whatever fits above the first layer.
     """
     T = target.z.copy()
     if smooth_sigma_mm > 0:
@@ -258,17 +329,18 @@ def build_column_ramp(target: HeightField, nominal_h: float, h_min: float, h_max
     D = tmax - tmin
     jmin, jmax = h_min / nominal_h, h_max / nominal_h
     B_needed = max(D * jmin / (jmax - jmin), nominal_h)  # >= one layer so J > 0 everywhere
-    # snap z_b down onto a slicer layer boundary so the planar core is unaffected
-    z_b = np.floor((tmin - B_needed) / nominal_h) * nominal_h
-    feasible = True
     floor_z = first_layer_h
+    skin = float(np.clip(min(skin_mm, tmin - floor_z - B_needed), 0.0, None)) if skin_mm > 0 else 0.0
+    # snap z_b down onto a slicer layer boundary so the planar core is unaffected
+    z_b = np.floor((tmin - skin - B_needed) / nominal_h + 1e-9) * nominal_h
+    feasible = True
     if z_b < floor_z:
         z_b = floor_z
-        feasible = (tmin - z_b) >= B_needed - 1e-9
+        feasible = (tmin - skin - z_b) >= B_needed - 1e-9
     while True:
-        B = tmin - z_b
-        # Z' - z_b must lie in [(B + D)/jmax, B/jmin]; take the geometric mean of the bounds
-        lo, hi = (B + D) / jmax, B / jmin if jmin > 0 else np.inf
+        B = tmin - skin - z_b
+        # Z' - z_b must lie in [(B + D)/jmax, B/jmin] (+ the skin); take the geometric mean
+        lo, hi = (B + D) / jmax + skin, (B / jmin + skin) if jmin > 0 else np.inf
         span = np.sqrt(lo * hi) if np.isfinite(hi) and hi >= lo else max(lo, 1e-6)
         # make the flat top land on a whole number of slicer layers, inside the bounds if one fits;
         # if none does (the bounds are closer than a layer), start the band a layer lower
@@ -280,13 +352,15 @@ def build_column_ramp(target: HeightField, nominal_h: float, h_min: float, h_max
     if n_lo <= n_hi:
         n_layers = max(1, min(max(n_layers, n_lo), n_hi))
     z_top = z_b + n_layers * nominal_h
-    fieldobj = ColumnRampField(HeightField(target.grid, T), float(z_b), float(z_top), nominal_h)
-    J = fieldobj._scale(T)
+    fieldobj = ColumnRampField(HeightField(target.grid, T), float(z_b), float(z_top), nominal_h,
+                               skin=skin, jmin=jmin, jmax=jmax)
+    J = (T - skin - z_b) / (z_top - skin - z_b)  # the band under the skin
     fieldobj.report = dict(
         feasible=bool(feasible and np.nanmin(J) >= jmin - 1e-6 and np.nanmax(J) <= jmax + 1e-6),
         z_base=float(z_b), z_top_slicer=float(z_top), band_layers=n_layers,
         target_min=tmin, target_max=tmax, J_min=float(np.nanmin(J)), J_max=float(np.nanmax(J)),
         t_min=float(np.nanmin(J) * nominal_h), t_max=float(np.nanmax(J) * nominal_h),
+        skin_mm=round(skin, 4), skin_target_mm=float(skin_mm),
     )
     return fieldobj
 
@@ -301,7 +375,7 @@ def _disk(r: int) -> np.ndarray:
 
 def plan_passes(S: np.ndarray, res: float, head, allowance: float, nominal_h: float, h_min: float,
                 h_max: float, max_passes: int = 2, eps: float = 0.05, min_area_mm2: float = 4.0,
-                moat_slope: float = 0.4, depth_ratio: float = 3.0):
+                moat_slope: float = 0.4, depth_ratio: float = 3.0, skin: float = 0.0):
     """Tops of the curved passes over the upper envelope ``S`` (NaN outside the part).
 
     Returns ``(tops, regions, info)``: ``tops[k]`` is pass ``k+1``'s top over the whole part
@@ -319,6 +393,12 @@ def plan_passes(S: np.ndarray, res: float, head, allowance: float, nominal_h: fl
     ``h_min`` per layer thick, sloping in from the finished surface around it at ``moat_slope``:
     the pass's layers fit in ``[h_min, h_max]`` (the sloping rim keeps fewer layers, see
     :func:`build_field`). Each pass's thickness ranges over about ``depth_ratio``.
+
+    With an even top ``skin``, a pass holds the skin at J = 1 on top of the rest of its layers:
+    it gets enough layers for the skin plus the deepest point at ``h_max``, and its thinnest
+    (the moat's floor) is the skin plus the rest at ``h_min``. Its number of layers is even, so
+    its top layer's lines run the same way as the pass below's (solid fill turns 90 degrees
+    every layer).
 
     A third pass would lower the second pass's top again, under the third, where the second's
     layers are already as thin as they may be; :func:`build_field` checks every layer of a plan
@@ -341,8 +421,11 @@ def plan_passes(S: np.ndarray, res: float, head, allowance: float, nominal_h: fl
         if cap.sum() * cell < min_area_mm2:
             break
         depth = float(gap[cap].max())
-        layers = max(1, int(math.ceil(depth / (jmax * nominal_h) - 1e-9)))
-        floor = jmin * layers * nominal_h  # the pass's thickness with every layer at h_min
+        need = skin + max(depth - skin, 0.0) / jmax  # slicer height for the skin + the rest at h_max
+        layers = max(1, int(math.ceil(need / nominal_h - 1e-9)))
+        layers += layers % 2  # an even number: the top lines run the same way inside and out
+        # the pass's thickness with the skin and every other layer at h_min
+        floor = min(skin, layers * nominal_h) + jmin * max(layers * nominal_h - skin, 0.0)
         moat = max(depth / depth_ratio, floor)
         reach = int(math.ceil(moat / moat_slope / res)) + 2
         R = binary_dilation(cap, structure=_disk(reach)) & region & valid
@@ -444,7 +527,7 @@ def plan_clearance(f: ColumnRampField, S: np.ndarray, head, allowance: float, z_
 
 def build_field(S: HeightField, head, allowance: float, nominal_h: float, h_min: float, h_max: float,
                 first_layer_h: float = 0.2, smooth_sigma_mm: float = 0.0, max_passes: int = 2,
-                check_tol: float = 0.05, **plan_kw) -> ColumnRampField:
+                check_tol: float = 0.05, skin_mm: float = 0.0, **plan_kw) -> ColumnRampField:
     """The layer field for upper envelope ``S``: pass 1 as :func:`build_column_ramp`, then the
     passes :func:`plan_passes` adds, each ``layers`` slicer layers tall over its region.
 
@@ -454,7 +537,7 @@ def build_field(S: HeightField, head, allowance: float, nominal_h: float, h_min:
     dropped = None
     while True:
         f = _build_field(S, head, allowance, nominal_h, h_min, h_max, first_layer_h, smooth_sigma_mm,
-                         max_passes, **plan_kw)
+                         max_passes, skin_mm, **plan_kw)
         if dropped is not None:
             f.report["dropped_passes"] = dropped
         if f.passes <= 1:
@@ -468,14 +551,23 @@ def build_field(S: HeightField, head, allowance: float, nominal_h: float, h_min:
 
 
 def _build_field(S: HeightField, head, allowance: float, nominal_h: float, h_min: float, h_max: float,
-                 first_layer_h: float, smooth_sigma_mm: float, max_passes: int, **plan_kw) -> ColumnRampField:
+                 first_layer_h: float, smooth_sigma_mm: float, max_passes: int, skin_mm: float = 0.0,
+                 **plan_kw) -> ColumnRampField:
     tops, regions, info = plan_passes(S.z, S.grid.res, head, allowance, nominal_h, h_min, h_max,
-                                      max_passes=max_passes, **plan_kw)
-    f = build_column_ramp(HeightField(S.grid, tops[0]), nominal_h, h_min, h_max, first_layer_h, smooth_sigma_mm)
+                                      max_passes=max_passes, skin=skin_mm, **plan_kw)
+    f = build_column_ramp(HeightField(S.grid, tops[0]), nominal_h, h_min, h_max, first_layer_h, smooth_sigma_mm,
+                          skin_mm=skin_mm)
+    if len(tops) > 1 and f.skin < skin_mm - 1e-6:
+        # a part too thin for the whole skin under its first pass: plan the later passes for the
+        # skin it does hold, so the top is the same all over
+        f2 = _build_field(S, head, allowance, nominal_h, h_min, h_max, first_layer_h, smooth_sigma_mm,
+                          max_passes, f.skin, **plan_kw)
+        f2.report["skin_target_mm"] = float(skin_mm)
+        return f2
     if smooth_sigma_mm > 0 and len(tops) > 1:  # later passes start from the (smoothed) top of pass 1
         tops[0] = f.target.z
     stages, below = [], f.target.z
-    jmin = h_min / nominal_h
+    jmin, jmax = h_min / nominal_h, h_max / nominal_h
     for k in range(1, len(tops)):
         R = regions[k]
         full = info[k - 1]["layers"] * nominal_h
@@ -492,13 +584,19 @@ def _build_field(S: HeightField, head, allowance: float, nominal_h: float, h_min
         b = np.where(R, np.where(more, full, np.minimum(full, th / jmin)), 0.0)
         stages.append((th, b))
         on = R & (b > 1e-9)
-        J = np.where(on, th / np.where(b > 1e-9, b, 1.0), np.nan)
-        info[k - 1].update({"J_min": round(float(np.nanmin(J)), 3) if on.any() else None,
-                            "J_max": round(float(np.nanmax(J)), 3) if on.any() else None,
+        # the layers under this pass's share of the skin (the share itself is at J = 1); a pass
+        # on top takes its share first, so this is a bound for the passes below the last
+        sk = split_skin(f.skin, th.shape, [(th, b)], jmin, jmax)[1]
+        low = on & (b - sk > 1e-6)
+        J = np.where(low, (th - sk) / np.where(low, b - sk, 1.0), np.nan)
+        info[k - 1].update({"J_min": round(float(np.nanmin(J)), 3) if low.any() else None,
+                            "J_max": round(float(np.nanmax(J)), 3) if low.any() else None,
+                            "skin_mm": round(float(sk[on].max()), 3) if on.any() else 0.0,
                             "rim_mm2": round(float(np.sum(on & (b < full - 1e-6)) * S.grid.res ** 2), 1)})
         below = np.where(R, below + th, below)
     if stages:
-        f = ColumnRampField(f.target, f.z_base, f.z_top_slicer, f.nominal_h, dict(f.report), stages)
+        f = ColumnRampField(f.target, f.z_base, f.z_top_slicer, f.nominal_h, dict(f.report), stages,
+                            skin=f.skin, jmin=f.jmin, jmax=f.jmax)
     final = f.top.z
     f.report.update(passes=len(tops), stages=info,
                     layers_total=int(f.report["band_layers"] + sum(i["layers"] for i in info)),

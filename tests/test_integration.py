@@ -35,7 +35,11 @@ def test_profiles_keep_vendor_settings_and_apply_options(home):
     m, p, f = bs.write_profiles(home / "profiles", opts)
     proc = json.loads(p.read_text())
     assert proc["sparse_infill_density"] == "25%" and proc["enable_support"] == "1"
-    assert int(proc["top_shell_layers"]) >= 4
+    assert int(proc["top_shell_layers"]) >= 4 and proc["top_shell_thickness"] == "0"
+    # the solid top is exactly what anyplanar counted (the top skin the user chose), even when
+    # that is fewer layers than the vendor profile has: no minimum thickness adds more
+    _, p2, _ = bs.write_profiles(home / "p2", opts, {"top_shell_layers": 3})
+    assert json.loads(p2.read_text())["top_shell_layers"] == "3"
     assert json.loads(m.read_text())["name"] and json.loads(f.read_text())["name"]
 
 
@@ -48,8 +52,9 @@ def test_flat_copy_is_a_normal_print_with_the_users_choices(home):
     assert flat["ironing_type"] == "no ironing"
     assert bs.flat_overrides(engine.Options(ironing="smooth"))["ironing_type"] == "top"
     assert bs.flat_overrides(engine.Options(filament="generic_tpu"))["sparse_infill_pattern"] == "gyroid"
-    # a top as thick as the smooth print's, never fewer layers than the vendor profile has
-    assert "top_shell_layers" not in bs.flat_overrides(engine.Options(), {"top_shell_layers": 2})
+    # a top as thick as the smooth print's skin, in flat layers, thinner than the vendor's too
+    assert bs.flat_overrides(engine.Options(), {"top_shell_layers": 3})["top_shell_layers"] == "3"
+    assert bs.flat_overrides(engine.Options(), {"top_shell_layers": 3})["top_shell_thickness"] == "0"
     assert bs.flat_overrides(engine.Options(), {"top_shell_layers": 12})["top_shell_layers"] == "12"
     _, proc, _ = bs.write_profiles(home / "flat", engine.Options(), flat=True)
     proc = json.loads(proc.read_text())

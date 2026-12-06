@@ -98,6 +98,22 @@ still produced but some columns exceed the thickness bounds.
 **Properties:** monotone per column (invertible), C⁰ (kinks at z_b and T — acceptable because they are layer
 boundaries in slicer space), identity below z_b so the first layers and the bed adhesion are untouched.
 
+**Even top skin (0.1.10)** — `skin`, `split_skin`. The band's layers are J·h thick, so the solid top the
+slicer lays over the band followed that too. On the Dome in 0.1.9 the top layers ran 0.08–0.27 mm thick, and
+13 solid layers made 1–3.5 mm of solid top: much stiffer than the sides of a TPU part. Now the top `skin`
+mm (*Top skin*, 1 mm by default) is printed at J = 1, in 0.2 mm layers parallel to the surface. Each column
+is a chain of knots: identity to z_b, the band to T − skin (all the squash is there), then the skin to T.
+z_b moves down by the skin, so the band's J range holds as before: (T_min − skin − z_b)/B ≥ j_min. Where
+the part is too thin for that (z_b would go below the first layer), the skin is cut to what fits. The ramp
+gets none: its low end is 2 mm thick under a 9 mm rise, and its layers are already squashed.
+
+With passes (§3.1), the skin is split between them column by column. The last pass takes as much as its
+own band can give up while its other layers stay in [j_min, j_max]: with t, b its real and slicer heights
+in that column, `(t − j_min·b)/(1 − j_min)` where t ≤ b, else `(j_max·b − t)/(j_max − 1)`. The pass
+below takes the rest. So at the rim of pass 2, where it is thin, the top millimetre carries on through
+pass 1's top layers. The slicer counts the solid top in layers (§4 step 3), so the top is now 1 mm thick
+where the even skin holds, with 5 layers instead of 13 on the Dome.
+
 ### 3.1 Curved layers in passes (0.1.9) — `plan_passes`, `build_field`
 
 The envelope of §2.3 assumes the worst case: every other point of the top already at its final height. On
@@ -113,16 +129,20 @@ printable. So the plan is made in passes (`max_curved_passes`, 2 by default):
    0.05 mm above T₁, over pieces of at least 4 mm², is the *cap*: what pass 1 can't reach.
 2. **Pass 2** covers the cap grown by the moat's reach (below), within the part: the region R. Its top T₂
    is the printable envelope of S over R alone. The finished rest is no obstacle there.
-3. **The moat.** Pass 2 has `layers = ⌈depth / (j_max·h)⌉` slicer layers (depth = the cap's largest
-   S − T₁). Each is at least h_min only if pass 1 stops at least `floor = j_min·layers·h` below T₂.
+3. **The moat.** Pass 2 has L slicer layers (depth = the cap's largest S − T₁): its skin at J = 1, the
+   rest at most j_max, so `L = ⌈(skin + max(depth − skin, 0)/j_max) / h⌉`, rounded up to an even
+   number. Solid fill turns 90° every layer, so with an even count the middle's top lines run the same
+   way as those around it. The TPU Dome in 0.1.9 had 7, and its top lines crossed at the pass edge.
+   Each layer is at least h_min only if pass 1 stops at least
+   `floor = min(skin, L·h) + j_min·max(L·h − skin, 0)` below T₂.
    So inside R pass 1's top is lowered: `carved = min(T₁, S − dd, T₂ − least)`. The drop
    `dd = clip(0.4·dist, 0, moat)` grows from the finished surface around R (`dist` = distance to it) at a
    slope of 0.4, which the head can follow. `least = floor·clip(dd/moat, 0, 1)` and
    `moat = max(depth/3, floor)`. Where R reaches the part's own edge there is nothing to meet, and the full
    moat goes to the edge. The envelope is run again on the carved top. A cell outside R that it lowers
    joins R (grown by 2 cells), and T₂ is worked out again, for at most 3 rounds.
-4. **The rim.** Near R's edge the moat is shallow, too shallow for `layers` layers of h_min. A column
-   that ends in pass 2 keeps fewer slicer layers there, `b = min(layers·h, th/j_min)`, with
+4. **The rim.** Near R's edge the moat is shallow, too shallow for L layers of h_min. A column
+   that ends in pass 2 keeps fewer slicer layers there, `b = min(L·h, th/j_min)`, with
    th = T₂ − carved, so each is h_min. The rim steps down in 0.08 mm steps instead of squeezing layers
    thinner than the printer can lay them. Where more is printed above the column (S − top > 0.05 mm, or a
    later pass covers it), the band stays whole. Otherwise the layers above would start at different slicer
@@ -135,24 +155,25 @@ printable. So the plan is made in passes (`max_curved_passes`, 2 by default):
    material. If anything is more than 0.05 mm short, the field is built again with one pass fewer
    (`report["dropped_passes"]`).
 
-A column is then a chain of knots: identity up to z_b, pass 1's band to (T₁, Z₁′), and on top of it
-pass 2's band (th real, b slicer). Above the last top the map is a shifted identity. The slicer slices one
+A column is then a chain of knots: identity up to z_b, pass 1's band and its share of the skin to
+(T₁, Z₁′), and on top of it pass 2's band and its share of the skin (th real, b slicer). Above the last
+top the map is a shifted identity. If pass 1 can hold less skin than asked (the part is thin), the passes
+are planned again for the skin it holds. The slicer slices one
 model. Pass 2's layers are the only ones in R above Z₁′, and the tiers line up, so all of pass 2 comes
 after all of pass 1 in the program. A third pass would have to lower pass 2 under it, where pass 2's
 layers are already h_min thin, so two is the limit for now.
 
-The Dome (*Careful*):
+The Dome (*Careful*, 1 mm skin; 0.1.9's figures in brackets):
 
-- pass 2 covers r ≤ 18.3 mm around the middle: a cap of 846.6 mm², 1,058.6 mm² with the moat;
-- 1.74 mm deep, in 7 slicer layers from 0.08 to 0.25 mm thick (median 0.095), with 146.5 mm² of stepped
-  rim; at worst the plan check finds the head 0.025 mm short of clearing (it allows 0.05);
-- all of the top is in reach (70 % in one pass), in 36 bent layers instead of 30;
-- with PrusaSlicer standing in, the print time stays about the same (34 min 50 s against 35 min 19 s), and
-  edge polish has 968 moves to make instead of 6,357.
+- pass 2 covers about r ≤ 20 mm around the middle: a cap of 846.6 mm², 1,273.4 mm² with the 1.24 mm moat
+  (1,058.6 mm²);
+- 1.74 mm deep, in 8 slicer layers (7): the top 1 mm in five 0.2 mm layers, the 0.74 mm under it in three
+  of 0.08–0.25 mm (J 0.40–1.23), with 187.5 mm² of stepped rim; at worst the plan check finds the head
+  0.003 mm short of clearing (it allows 0.05);
+- all of the top is in reach (70 % in one pass), in 38 bent layers (36) over z_b = 2.0 mm (2.6).
 
-*Standard* reaches the same with 5 layers over r ≤ 15.6 mm. The wave, the ramp (turned), the rim and
-slope_steps get no second pass, and their files are unchanged byte for byte. The ramp left unturned gets
-one: 62 % in reach instead of about 35 %.
+*Standard* reaches the same with 6 layers over 919 mm². The ramp left unturned gets a second pass: 62 %
+in reach instead of about 35 %. The wave, the ramp (turned), the rim and slope_steps get none.
 
 ## 4. Warp → slice → unwarp — `toolpath/warp.py`
 
@@ -166,11 +187,17 @@ one: 62 % in reach instead of about 35 %.
    0.25 mm edges, by 0.056 mm.
 2. **Warp** vertices z → z′. 3MF written in slicer space.
 3. **Slice** with the stock profile + overrides: arc fitting OFF (G2/G3 cannot be unwarped exactly),
-   monotonic top lines, Z hop type "Normal Lift". `top_shell_layers` = ⌈skin / (h · J_min)⌉, at least
-   the vendor's 5 and at most 40: the band keeps its layer count but layers thin to J·h, so the
-   top's real thickness is k·h·J, thinnest where the target top is lowest (`engine.top_shell_layers`,
-   skin 1 mm by default; the ramp: J_min 0.18, k = 29). With passes, k is counted down from the top through
-   each pass's band at its own J = th/b, then into pass 1's (the Dome: 13). Ironing is OFF unless the app's *Iron the
+   monotonic top lines, Z hop type "Normal Lift". `top_shell_layers` is counted on the real map
+   (`engine.top_shell_layers`): ⌈skin / h⌉ layers make the even skin (§3), 5 for 1 mm. Where those
+   layers don't reach the skin's depth (a part too thin for it, or the thin rim of a later pass, where
+   they are squashed), the count grows until they reach min(skin, max(0.4 mm, 0.4·skin)) there, at
+   most 40. Bambu Studio gets the count with `top_shell_thickness` 0, and PrusaSlicer with
+   `--top-solid-min-thickness 0`, so neither adds layers to make up a thickness of its own. Up to
+   0.1.9 the count was ⌈skin / (h · J_min)⌉, at least the vendor's 5: 13 on the Dome, 1–3.5 mm of solid
+   top, and 29 on the ramp, up to 6 mm, far stiffer than the sides. Now the Dome and the wave get 5,
+   slope_steps 7, the rim 6, and the ramp 12, which has no room for an even skin (0.4 mm of solid at its
+   low end). With PrusaSlicer standing in, the prints take 20–30 % less time (the Dome 26 min 6 s against
+   34 min 50 s). Ironing is OFF unless the app's *Iron the
    top* is Grip or Smooth; then it is `top` (every top surface), with Bambu Studio's own ironing
    settings (10 % flow, lines 0.15 mm apart, 30 mm/s). With *Top lines down the slope* and a top
    whose slope runs mostly one way (slope-weighted coherence of the doubled gradient angle ≥ 0.5),
@@ -213,15 +240,43 @@ one: 62 % in reach instead of about 35 %.
    - **below, it curves every way** (waves, domes): evenly spaced streamlines of the slope (Jobard
      & Lefer 1997) on a 0.25 mm slope grid: each line is traced down and up the slope from its seed
      (RK2, 0.1 mm steps) until it leaves the area, turns back by more than 60° (a valley or ridge
-     reached across a flat spot, where a line keeps its direction), or comes within half the
-     spacing of another line; new seeds go `spacing` beside every other point of the lines already
-     there, and any area left more than 1.5 spacings from a line is seeded afresh. Lines shorter
-     than 0.6 mm are dropped. Each point's flow is scaled by the gap to the lines either side
-     (0.5–2 × spacing), so where lines bunch up or fan out the plastic per area stays the setting's.
-     Lines are taken nearest end first; the hop to the next is lifted 0.1 mm off the top (it would
-     mark the ironed lines if it slid across them). The 8-class straight lines this replaced on
-     the wave (0.1.6) left a petal-shaped patchwork on the print: each patch caught the light its
-     own way, with seams and line ends between them.
+     reached across a flat spot), or comes within 2/3 of the spacing of another line; new seeds go
+     `spacing` beside every other point of the lines already there, and any area left more than 1.5
+     spacings from a line is seeded afresh. Lines shorter than 0.6 mm are dropped. Where lines run
+     together (up a dome) they end at 2/3 of the spacing and part to 4/3 before a new one starts
+     between, so they are `spacing` apart on average. With half (0.1.9) they were 0.5–1 × spacing
+     apart: 10 % more line to iron on the TPU Dome. The 8-class straight lines this replaced on the wave
+     (0.1.6) left a petal-shaped patchwork on the print: each patch caught the light its own way,
+     with seams and line ends between them.
+
+     *The crown* (0.1.10). Near a top's highest point the fall line turns fast, and the lines along it
+     ran into the crown from every side. On the TPU Dome they ended there in spokes. Where the top
+     is flatter than tan 1.5° the lines now run the slicer's way (its main ironing direction) instead,
+     and where it is steeper than tan 6° along the fall line, turning smoothly between: the two
+     directions are blended as doubled angles (a line and its reverse are the same), weighted by a
+     smoothstep of the slope. A smooth blend of a fan of lines into parallel ones must leave two
+     points where the directions cancel (a line field's index is conserved); lines stop short of
+     them, and they are ironed by the lines beside them (the Dome: two spots about 0.5 × 0.3 mm,
+     ironed only by the edge of the flat on either side).
+
+     *Downhill only* (0.1.10). Where the slope holds the opening off the top, only downhill strokes
+     smooth the plastic in (below). Up to 0.1.9 the lines took turns, and only the downhill ones got
+     plastic. But neighbouring lines often ran the same way, so plastic came out in bands a few lines
+     wide, from half to one and a half times the setting. On the TPU Dome they were felt as ridges
+     down the slope. Now each line is cut where it turns from rising to falling (wiggles under 0.02 mm
+     ignored), and every piece is ironed from its high end down with its own plastic. The nozzle
+     glides back up along the next piece, 0.1 mm clear of the top (the highest point under the flat),
+     Douglas–Peucker simplified to 0.02 mm. Pieces are taken low end nearest first, so the glides
+     are short. Where the slope never holds the opening off (gentle tops, crowns), a piece irons
+     the same either way and is taken from its nearer end, back and forth, without a glide.
+
+     *Plastic per area*. Each point gets the plastic for the top nearest it (within 0.3 mm, on a
+     0.025 mm grid), over the length of line it stands for (0.5–2 × a line `spacing` wide). Every
+     bit of top is some point's, so the plastic comes out even where lines fan out, end or run
+     together. Up to 0.1.9 it was scaled by the gap to the lines either side. That misses the top
+     ahead of the lines that end and part of it where they fan out. On a test dome it came out 5 %
+     short on average, in thin bands down to 0.8 of the setting; now 0.92–1.07 (5th–95th percentile).
+     The TPU Dome measures 0.95–1.05 (mean 19.98 µm for 20).
 
    Each point is at max(printed height under the opening, printed height under
    the flat − press), so on flat tops it irons at the top's own height and on slopes the uphill
@@ -230,13 +285,28 @@ one: 62 % in reach instead of about 35 %.
    plastic would come out unpressed on uphill strokes (the touching edge is ahead of the opening),
    so it is laid on the downhill strokes, where the touching edge trails and smooths it in: the
    share moves over gradually, from none where the opening touches to all of it where it is held
-   0.02 mm off, so no edge shows where the slope crosses that line. Straight lines are joined by an ironing turn; other jumps lift by 0.4 mm over the printed
-   top (retracting when longer than 2 mm, by the filament's own retraction). The run ends where the slicer's ended, with its feed
-   rate, so its wipe and retraction carry on unchanged. With passes (§3.1), the last run also irons all of
-   the last pass's area: the slicer irons its top, not the rim where its layers step down to meet the top
-   around it. Bambu Studio brackets each ironing path with
+   0.02 mm off, so no edge shows where the slope crosses that line. On straight lines (the ramp) the
+   strokes take turns, and each downhill one gets its uphill neighbour's share (1 ± held). On
+   curved tops every stroke runs downhill (above). Straight lines are joined by an ironing turn;
+   other jumps lift by 0.4 mm over the printed top (retracting when longer than 2 mm, by the
+   filament's own retraction). The run ends where the slicer's ended, with its feed rate, so its wipe
+   and retraction carry on unchanged.
+
+   With passes (§3.1), the last run also irons all of the last pass's area: the slicer irons its
+   top, not the rim where its layers step down to meet the top around it. Up to 0.1.9 the runs met
+   at the pass edge, each ironing up to it. The TPU Dome showed a ring there. Now they cross-fade
+   over 1.5 mm (`field.later_passes_blend`): a weight 1 on the later pass falls to 0 across a band
+   around it. The last run irons the pass and the band with its plastic times the weight (times 1
+   on its slicer's own area), and the run before it irons up to the pass with its plastic times
+   1 − weight. Both lines cross the band, and the plastic adds up to the setting.
+   Bambu Studio brackets each ironing path with
    `M1031 S1` / `M1031 S0` (`IRONING_EXTRUSIONS_START/END`); Smooth drops the slicer's and writes its
    own around its paths, never around a hop.
+
+   *Time.* Downhill strokes with a glide back up between them take longer than strokes that take
+   turns. On the TPU Dome (15 mm/s, lines 0.12 mm apart) the two runs iron 26.8 m of line in about 30
+   min, and glide and hop for about 7 min more: about 37 min, against about 24 in 0.1.9. Wider line
+   spacing cuts it in proportion.
 5. **Travel**: v0 relies on the slicer's z-hop (in slicer space, unwarped to real space) — adequate for the
    test parts; M3 replaces it with `Z_safe` from §2.2 along the travel path (+ clearance margin).
 

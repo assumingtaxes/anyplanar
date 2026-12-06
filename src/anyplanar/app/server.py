@@ -465,8 +465,9 @@ def api_analyze(h: Handler, jid: str, query):
 
 
 def api_options(h: Handler, jid: str, query):
-    """Options that don't change the analysis (polish, ironing, plate, infill, supports, top skin)
-    are just saved; Make it smooth prepares and slices again with them."""
+    """Options that don't change the analysis (polish, ironing, plate, infill, supports) are just
+    saved; Make it smooth prepares and slices again with them. (The top skin is part of the layer
+    plan: the app analyses again when it changes, and prepare plans again if it was saved here.)"""
     job = engine.Job.open(jid)
     opts = engine.Options.from_dict(with_filament(starting_options(job), h.body_json()))
     job.meta["options"] = engine.asdict(opts)

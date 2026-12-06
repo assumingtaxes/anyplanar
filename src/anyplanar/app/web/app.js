@@ -328,7 +328,7 @@ function slider(key, value, min, max, step, unit, label) {
 }
 
 async function onOptionChange(key, value) {
-  if (key === 'safety' || key === 'auto_rotate') {
+  if (key === 'safety' || key === 'auto_rotate' || key === 'top_skin_mm') {  // these change the layer plan
     await analyze({ [key]: value });
     return;
   }

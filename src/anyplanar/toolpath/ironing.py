@@ -29,9 +29,24 @@ way. Spacing, flow, speed and pressing depth are settings.
 Where the slope holds the nozzle off the surface (only the uphill edge of the flat touches), the
 ironing plastic comes out above the surface. Going uphill nothing presses it afterwards (the
 touching edge is ahead of the opening), and it sets as fine grains; going downhill, the touching
-edge trails the opening and smooths it in. So on those slopes the plastic is laid on the
-downhill strokes (up to twice the flow, none uphill), moving over gradually as the slope holds the
-tip off; the total stays the same.
+edge trails the opening and smooths it in. On a ramp, whose straight lines go down and up in turn,
+the plastic is laid on the downhill strokes (up to twice the flow, none uphill), moving over
+gradually as the slope holds the tip off; the total stays the same. On curved tops the lines can't
+take turns like that (they start and end all over), and lines next to each other often went the
+same way: the Dome's ironing laid its plastic in bands a few lines wide, from half to one and a
+half times the setting, which could be felt as ridges running down the slope (TPU Dome print,
+0.1.9). So there every line is ironed downhill, and the nozzle glides back up, just clear of the
+top, along the next line before ironing it (:func:`_downhill_pieces`, :func:`_downhill_order`).
+
+Where the top is nearly flat, the fall line turns quickly from point to point, and lines along
+it all run into the highest point: on the Dome's crown they bunched up and stopped there in a
+star, with a patch of straight lines in the middle. Below a slope of a few degrees the lines turn
+to one direction instead (the slicer's), blending smoothly into the fall line as the slope grows
+(:data:`CROWN_SLOPE`).
+
+A later pass of curved layers (the Dome's middle, printed last) is ironed by the last run, which
+also goes over a band of the top around it; its plastic fades out across the band while the
+earlier run's fades in, so the two blend instead of meeting at an edge.
 """
 
 from __future__ import annotations
@@ -190,6 +205,8 @@ class SmoothSettings:
     hop: float = 0.4  # lift for travels between areas
     travel_speed: float = 200.0
     piece: float = 0.25  # longest straight piece along a line (the top curves under it)
+    z_speed: float = 20.0  # the printer's fastest Z (mm/s): gliding up a slope is no faster
+    glide: float = 0.1  # how high the nozzle glides over the top back up to the next line
 
 
 def ironing_runs(lines: list[Line]) -> list[tuple[int, int]]:
@@ -361,20 +378,44 @@ def _one_way(mask, x0, y0, res, surface, flat_slope: float = 0.05) -> float:
     return float(math.hypot((w * np.cos(a)).sum(), (w * np.sin(a)).sum()) / w.sum())
 
 
+CROWN_SLOPE = (math.tan(math.radians(1.5)), math.tan(math.radians(6.0)))  # one direction below, fall line above
+
+
+def _main_direction(moves) -> float:
+    """The slicer's ironing direction (radians, mod pi): the length-weighted mean in doubled
+    angles, so lines going either way agree."""
+    c = s = 0.0
+    for m in moves:
+        dx, dy = m.x1 - m.x0, m.y1 - m.y0
+        L = math.hypot(dx, dy)
+        if L > 0:
+            a = 2.0 * math.atan2(dy, dx)
+            c, s = c + L * math.cos(a), s + L * math.sin(a)
+    return 0.5 * math.atan2(s, c) if (c or s) else math.radians(45.0)
+
+
 def _streamlines(mask, x0, y0, res, surface, spacing: float, step: float = 0.1, flat_slope: float = 0.03,
-                 min_len: float = 0.6, test: float = 0.5, keep_every: int = 2) -> list[np.ndarray]:
+                 min_len: float = 0.6, test: float = 2 / 3, keep_every: int = 2, phi0: float | None = None,
+                 crown: tuple[float, float] = CROWN_SLOPE) -> list[np.ndarray]:
     """Evenly spaced lines along the fall line over the mask (Jobard & Lefer's streamlines).
 
-    Each line follows the slope down and up from its seed until it leaves the area, turns back,
+    Each line follows the slope both ways from its seed until it leaves the area, turns sharply,
     or comes within ``test * spacing`` of another line; new seeds go ``spacing`` beside the lines
-    already there. On flat spots (peaks, pits, saddles) a line keeps its direction. Lines run from
-    their high end to their low end; points are ``step * keep_every`` apart."""
+    already there. Where lines run together (up a dome) they end at 2/3 of the spacing and part
+    to 4/3 of it before a new one starts between, so they are ``spacing`` apart on average.
+    With ``phi0`` the lines run that way where the top is flatter than ``crown[0]``
+    and along the fall line where it is steeper than ``crown[1]``, turning smoothly between (the
+    two directions are blended as doubled angles, so a line and its reverse are the same); without
+    it, on flat spots (peaks, pits, saddles) a line keeps its direction. Points are ``step *
+    keep_every`` apart; a line's direction (which end is first) means nothing."""
     fx0, fy0, g, GX, GY = _slope_field(mask, x0, y0, res, surface)
     gny, gnx = GX.shape
     GXl, GYl, M = GX.tolist(), GY.tolist(), mask.tolist()
     mny, mnx = mask.shape
     cell, d_test = spacing, test * spacing
     grid: dict[tuple[int, int], list] = {}
+    c0, s0 = (math.cos(2 * phi0), math.sin(2 * phi0)) if phi0 is not None else (1.0, 0.0)
+    lo_s, hi_s = crown
 
     def slope_at(px, py):
         fx, fy = min(max((px - fx0) / g, 0.0), gnx - 1.001), min(max((py - fy0) / g, 0.0), gny - 1.001)
@@ -399,20 +440,38 @@ def _streamlines(mask, x0, y0, res, surface, spacing: float, step: float = 0.1, 
                         return True
         return False
 
-    def heading(px, py, sign, prev):
+    def heading(px, py, prev):
+        """The line direction at a point, the way that agrees with ``prev``; None where the
+        blended directions cancel (the line can't go on)."""
         sx, sy = slope_at(px, py)
         s = math.hypot(sx, sy)
-        if s < flat_slope:
-            return prev
-        return sign * sx / s, sign * sy / s
+        if phi0 is None:
+            if s < flat_slope:
+                return prev
+            dx, dy = sx / s, sy / s
+        else:
+            t = min(max((s - lo_s) / (hi_s - lo_s), 0.0), 1.0)
+            w = t * t * (3.0 - 2.0 * t)
+            if s > 0:
+                vx = w * (sx * sx - sy * sy) / (s * s) + (1.0 - w) * c0
+                vy = w * 2.0 * sx * sy / (s * s) + (1.0 - w) * s0
+            else:
+                vx, vy = c0, s0
+            if math.hypot(vx, vy) < 0.05:
+                return None
+            a = 0.5 * math.atan2(vy, vx)
+            dx, dy = math.cos(a), math.sin(a)
+        return (dx, dy) if dx * prev[0] + dy * prev[1] >= 0 else (-dx, -dy)
 
-    def trace(px, py, sign, prev, own):
+    def trace(px, py, prev, own):
         pts = []
         for _ in range(100000):
-            d1 = heading(px, py, sign, prev)
-            d2 = heading(px + 0.5 * step * d1[0], py + 0.5 * step * d1[1], sign, d1)
-            if d2[0] * prev[0] + d2[1] * prev[1] < 0.5:
-                break  # turned back: reached a valley or a ridge across a flat spot
+            d1 = heading(px, py, prev)
+            if d1 is None:
+                break
+            d2 = heading(px + 0.5 * step * d1[0], py + 0.5 * step * d1[1], d1)
+            if d2 is None or d2[0] * prev[0] + d2[1] * prev[1] < 0.5:
+                break  # turned sharply: a flat spot, or where the blended directions meet
             qx, qy = px + step * d2[0], py + step * d2[1]
             if not inside(qx, qy) or near(qx, qy, d_test, own):
                 break
@@ -431,10 +490,13 @@ def _streamlines(mask, x0, y0, res, surface, spacing: float, step: float = 0.1, 
         if key in tried:
             return False
         own = len(lines)
-        d = heading(sx, sy, -1.0, t)
-        down = trace(sx, sy, -1.0, d, own)
-        up = trace(sx, sy, 1.0, (-d[0], -d[1]), own)
-        pts = up[::-1] + [(sx, sy)] + down
+        d = heading(sx, sy, t)
+        if d is None:
+            tried.add(key)
+            return False
+        ahead = trace(sx, sy, d, own)
+        back = trace(sx, sy, (-d[0], -d[1]), own)
+        pts = back[::-1] + [(sx, sy)] + ahead
         if (len(pts) - 1) * step < min_len:
             tried.add(key)
             return False
@@ -485,16 +547,47 @@ def _streamlines(mask, x0, y0, res, surface, spacing: float, step: float = 0.1, 
             else np.vstack([np.array(pts)[::keep_every], pts[-1]]) for pts in lines]
 
 
-def _local_spacing(paths: list[np.ndarray], spacing: float) -> list[np.ndarray]:
-    """For each point of each line: the gap to the lines beside it (the mean of both sides), as a
-    multiple of ``spacing``, between 0.5 and 2: the share of the top that point irons."""
+def _local_spacing(paths: list[np.ndarray], spacing: float, mask=None, x0: float = 0.0, y0: float = 0.0,
+                   res: float = 0.05, reach: float = 0.3) -> list[np.ndarray]:
+    """For each point of each line: the share of the top that point irons, as a multiple of a line
+    ``spacing`` wide, between 0.5 and 2.
+
+    With ``mask`` (the area, cells ``res`` wide from ``x0, y0``) it is the top nearest the point
+    (within ``reach``) over the length of line it stands for: every bit of the top is some point's,
+    so the plastic per area comes out even wherever the lines part, end or run together (the gaps
+    beside a line miss the top ahead of the lines that end, and part of the top where they fan
+    out). Without, the gap to the lines beside it (the mean of both sides)."""
     if not paths:
         return []
+    from scipy.spatial import cKDTree
     P = np.vstack(paths)
-    own = np.repeat(np.arange(len(paths)), [len(p) for p in paths])
+    sizes = [len(p) for p in paths]
+    if mask is not None and mask.any():
+        k = 2  # cells res/2 wide: a point stands for ~0.024 mm2, some 40 of them
+        tree = cKDTree(P)
+        area = np.zeros(len(P))
+        rows = max(1, 400_000 // max(mask.shape[1], 1))  # a strip at a time: a big top has millions
+        for r0 in range(0, mask.shape[0], rows):
+            fine = np.kron(mask[r0:r0 + rows], np.ones((k, k), bool))
+            iy, ix = np.nonzero(fine)
+            if iy.size == 0:
+                continue
+            cells = np.column_stack([x0 + (ix + 0.5) * res / k, y0 + (iy + 0.5 + r0 * k) * res / k])
+            _, idx = tree.query(cells, distance_upper_bound=reach)
+            area += np.bincount(idx[idx < len(P)], minlength=len(P))
+        area *= (res / k) ** 2
+        out = []
+        for A, p in zip(np.split(area, np.cumsum(sizes)[:-1]), paths):
+            if len(p) < 2:
+                out.append(np.ones(len(p)))
+                continue
+            d = np.hypot(*np.diff(p, axis=0).T)
+            L = np.concatenate([[0.5 * d[0]], 0.5 * (d[:-1] + d[1:]), [0.5 * d[-1]]])
+            out.append(np.clip(A / np.maximum(spacing * L, 1e-9), 0.5, 2.0))
+        return out
+    own = np.repeat(np.arange(len(paths)), sizes)
     T = np.vstack([np.gradient(p, axis=0) if len(p) > 1 else np.array([[1.0, 0.0]]) for p in paths])
     T /= np.maximum(np.hypot(T[:, 0], T[:, 1]), 1e-9)[:, None]
-    from scipy.spatial import cKDTree
     dist, idx = cKDTree(P).query(P, k=16, distance_upper_bound=2.5 * spacing)
     ok = np.isfinite(dist)
     idx = np.where(ok, idx, 0)
@@ -509,30 +602,127 @@ def _local_spacing(paths: list[np.ndarray], spacing: float) -> list[np.ndarray]:
     gap = np.where(both, 0.5 * (left + right), np.where(np.isfinite(left), left,
                                                         np.where(np.isfinite(right), right, spacing)))
     s = np.clip(gap / spacing, 0.5, 2.0)
-    return np.split(s, np.cumsum([len(p) for p in paths])[:-1])
+    return np.split(s, np.cumsum(sizes)[:-1])
 
 
-def _in_order(paths, scales, start):
-    """The lines in the order to iron them: always the nearest end next."""
-    n = len(paths)
+def _turns(z, tol: float) -> list[int]:
+    """Where a line along the top turns from rising to falling or back (indices of the highest
+    and lowest points between), wiggles smaller than ``tol`` ignored."""
+    out: list[int] = []
+    lo = hi = ext = 0
+    trend = 0
+    for i in range(1, len(z)):
+        if trend == 0:
+            hi = i if z[i] > z[hi] else hi
+            lo = i if z[i] < z[lo] else lo
+            if z[i] - z[lo] > tol:
+                if lo > 0:
+                    out.append(lo)
+                trend, ext = 1, i
+            elif z[hi] - z[i] > tol:
+                if hi > 0:
+                    out.append(hi)
+                trend, ext = -1, i
+        elif trend > 0:
+            if z[i] >= z[ext]:
+                ext = i
+            elif z[ext] - z[i] > tol:
+                out.append(ext)
+                trend, ext = -1, i
+        else:
+            if z[i] <= z[ext]:
+                ext = i
+            elif z[i] - z[ext] > tol:
+                out.append(ext)
+                trend, ext = 1, i
+    return out
+
+
+def _downhill_pieces(paths, scales, height, held, tol: float = 0.02, flat: float = 0.25):
+    """Each line cut where it turns from rising to falling or back, each piece running from its
+    high end to its low end: ``[(points, scales, free)]``. ``free``: the slope never holds the
+    tip off there (``held`` below ``flat`` all along), so it irons the same either way."""
+    out = []
+    for P, sc in zip(paths, scales):
+        if len(P) < 2:
+            continue
+        z = np.asarray(height(P[:, 0], P[:, 1]), float)
+        w = np.asarray(held(P[:, 0], P[:, 1]), float)
+        cuts = sorted(set(i for i in _turns(z, tol) if 0 < i < len(P) - 1))
+        bounds = [0] + cuts + [len(P) - 1]
+        for i, j in zip(bounds[:-1], bounds[1:]):
+            q, qs, qz = P[i:j + 1], sc[i:j + 1], z[i:j + 1]
+            if qz[0] < qz[-1]:
+                q, qs = q[::-1], qs[::-1]
+            out.append((q, qs, bool(w[i:j + 1].max() < flat)))
+    return out
+
+
+def _downhill_order(pieces, start):
+    """The pieces in the order to iron them, as ``(points, scales, climb)``: from where the
+    nozzle is, the piece whose low end is nearest next; the nozzle glides up along it (``climb``)
+    and irons it back down, so it sweeps along the low ends. A free piece is ironed from its
+    nearer end, without the climb."""
+    n = len(pieces)
     if n == 0:
         return []
-    S = np.array([p[0] for p in paths])
-    E = np.array([p[-1] for p in paths])
+    low = np.array([p[0][-1] for p in pieces])
+    high = np.array([p[0][0] for p in pieces])
+    free = np.array([p[2] for p in pieces])
     left = np.ones(n, bool)
     pos = np.asarray(start, float)
     out = []
     for _ in range(n):
-        ds = np.where(left, np.hypot(*(S - pos).T), np.inf)
-        de = np.where(left, np.hypot(*(E - pos).T), np.inf)
-        i = int(np.argmin(np.minimum(ds, de)))
+        dl = np.where(left, np.hypot(*(low - pos).T), np.inf)
+        dh = np.where(left & free, np.hypot(*(high - pos).T), np.inf)
+        i = int(np.argmin(np.minimum(dl, dh)))
         left[i] = False
-        if de[i] < ds[i]:
-            out.append((paths[i][::-1], scales[i][::-1]))
-        else:
-            out.append((paths[i], scales[i]))
-        pos = out[-1][0][-1]
+        pts, sc, fr = pieces[i]
+        if fr and dl[i] < dh[i]:
+            pts, sc = pts[::-1], sc[::-1]
+        out.append((pts, sc, not fr))
+        pos = pts[-1]
     return out
+
+
+def _simplify(P: np.ndarray, tol: float) -> np.ndarray:
+    """Indices of the points of polyline ``P`` (n x 3) that keep every other point within
+    ``tol`` of it (Douglas-Peucker)."""
+    n = len(P)
+    if n <= 2:
+        return np.arange(n)
+    keep = np.zeros(n, bool)
+    keep[0] = keep[-1] = True
+    stack = [(0, n - 1)]
+    while stack:
+        i, j = stack.pop()
+        if j - i < 2:
+            continue
+        a, b = P[i], P[j]
+        ab = b - a
+        L2 = float(ab @ ab)
+        q = P[i + 1:j] - a
+        if L2 > 0:
+            t = np.clip(q @ ab / L2, 0.0, 1.0)
+            d = np.linalg.norm(q - t[:, None] * ab, axis=1)
+        else:
+            d = np.linalg.norm(q, axis=1)
+        k = int(np.argmax(d))
+        if d[k] > tol:
+            m = i + 1 + k
+            keep[m] = True
+            stack += [(i, m), (m, j)]
+    return np.flatnonzero(keep)
+
+
+def _densify(P: np.ndarray, step: float) -> np.ndarray:
+    """Polyline ``P`` (n x 2) with points added so none are more than ``step`` apart."""
+    out = [P[:1]]
+    for a, b in zip(P[:-1], P[1:]):
+        k = max(1, int(math.ceil(math.dist(a, b) / step)))
+        t = np.linspace(0.0, 1.0, k + 1)[1:, None]
+        out.append(a + (b - a) * t)
+    return np.vstack(out)
 
 
 def _inside_all(mask, x0, y0, res, p, q) -> bool:
@@ -545,7 +735,7 @@ def _inside_all(mask, x0, y0, res, p, q) -> bool:
 
 
 def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSettings | None = None,
-                   res: float = 0.1, last_area=None) -> tuple[list[Line], dict]:
+                   res: float = 0.1, last_area=None, blend=None) -> tuple[list[Line], dict]:
     """Replace each run of the slicer's ironing with lines along the fall line over the same area.
 
     ``surface(x, y)`` is the curved top the layers follow (for the slope direction). Each run's
@@ -554,8 +744,15 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
 
     ``last_area = (in_area(x, y), (x0, y0, x1, y1))``: more top for the program's last run to
     iron as well (the whole of a later pass of curved layers: the slicer irons only its top
-    layer, not the rim where its layers step down to meet the top around it)."""
+    layer, not the rim where its layers step down to meet the top around it).
+
+    ``blend = (in_area(x, y), weight(x, y), (x0, y0, x1, y1))`` does the same and blends the
+    last run with the ones before it: the last run irons ``in_area`` with its plastic times
+    ``weight`` (1 on the later pass, falling to 0 across a band around it), the runs before it
+    with theirs times ``1 - weight``, leaving out where it is 1."""
     cfg = cfg or SmoothSettings()
+    if blend is None and last_area is not None:
+        blend = (last_area[0], lambda x, y: np.ones(np.shape(x)), last_area[1])
     runs = ironing_runs(lines)
     info = {"runs": len(runs), "moves": 0, "length_mm": 0.0, "time_s": 0.0, "slicer_time_s": 0.0, "directions": 0}
     if not runs:
@@ -563,9 +760,9 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
     allm = [lines[i].move for a, b in runs for i in range(a, b + 1) if _prints(lines[i].move)]
     xs = [v for m in allm for v in (m.x0, m.x1)]
     ys = [v for m in allm for v in (m.y0, m.y1)]
-    if last_area is not None:
-        xs += [last_area[1][0], last_area[1][2]]
-        ys += [last_area[1][1], last_area[1][3]]
+    if blend is not None:
+        xs += [blend[2][0], blend[2][2]]
+        ys += [blend[2][1], blend[2][3]]
     hts = _Heights(min(xs), min(ys), max(xs), max(ys), tip_radius, res)
     area = math.pi * (0.5 * cfg.filament_d) ** 2
     e_per_mm = cfg.flow * cfg.layer_h * cfg.spacing / area
@@ -601,6 +798,18 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
             z = np.maximum(hts.at(px, py), hts.under_flat(px, py) - cfg.press)
             return np.where(np.isfinite(z), z, np.asarray(surface(px, py), float))
 
+        def held(px, py):
+            """How far the slope holds the tip's centre off the top: 0 (flat) to 1 (0.02 mm)."""
+            pz = need(px, py)
+            under = hts.at(px, py)
+            return np.clip((pz - np.where(np.isfinite(under), under, pz)) / 0.02, 0.0, 1.0)
+
+        def clear(px, py):
+            """The top's highest point under the flat (the nozzle glides this much above it)."""
+            px, py = np.asarray(px, float), np.asarray(py, float)
+            z = np.maximum(hts.at(px, py), hts.under_flat(px, py))
+            return np.where(np.isfinite(z), z, np.asarray(surface(px, py), float))
+
         def move(p, q, e=0.0, f=f_iron):
             out.append(Line("", Move(p[0], p[1], p[2], q[0], q[1], q[2], e=e, f=f, feature="Ironing",
                                      layer=layer), modified=True))
@@ -621,34 +830,79 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
             info["time_s"] += d / cfg.travel_speed + 2 * (zt - min(p[2], q[2])) / 10.0
 
         mask, mx0, my0 = _area_mask(slicer, 0.05, 0.15)
-        if last_area is not None and (a, b) == runs[-1]:
-            mask, mx0, my0 = _add_area(mask, mx0, my0, 0.05, last_area)
+        own = None  # the slicer's own area of the last run (its plastic isn't blended away)
+        if blend is not None and (a, b) == runs[-1]:
+            own = (mask, mx0, my0)
+            mask, mx0, my0 = _add_area(mask, mx0, my0, 0.05, (blend[0], blend[2]))
+
+            def share(px, py):
+                w = np.clip(np.asarray(blend[1](px, py), float), 0.0, 1.0)
+                om, ox, oy = own
+                jx, jy = np.floor((px - ox) / 0.05).astype(int), np.floor((py - oy) / 0.05).astype(int)
+                ok = (jx >= 0) & (jx < om.shape[1]) & (jy >= 0) & (jy < om.shape[0])
+                mine = np.zeros(np.shape(px), bool)
+                mine[ok] = om[jy[ok], jx[ok]]
+                return np.where(mine, 1.0, w)
+        elif blend is not None:
+            # leave the later pass to the last run, and fade out across the band around it
+            Y, X = np.mgrid[0:mask.shape[0], 0:mask.shape[1]]
+            wl = np.asarray(blend[1](mx0 + (X + 0.5) * 0.05, my0 + (Y + 0.5) * 0.05), float)
+            mask = mask & (wl < 0.999)
+
+            def share(px, py):
+                return 1.0 - np.clip(np.asarray(blend[1](px, py), float), 0.0, 1.0)
+        else:
+            share = None
         first = lines[a].move
         pos = (first.x0, first.y0, first.z0)
 
-        def iron(px, py, scale=None):
-            """Iron along one line of points; ``scale`` is the local line spacing / cfg.spacing."""
+        def iron(px, py, scale=None, downhill=False):
+            """Iron along one line of points; ``scale`` is the local line spacing / cfg.spacing.
+            ``downhill``: the lines are all ironed down the slope (curved tops), so each gets its
+            own plastic; otherwise they take turns and the downhill ones get the uphill ones'."""
             bracket(True)
             pz = need(px, py)
-            under = hts.at(px, py)
             # how far the slope holds the tip's centre off the top: from 0 (flat) to fully held
             # off at 0.02 mm, the plastic moves over to the downhill strokes
-            w = np.clip((pz - np.where(np.isfinite(under), under, pz)) / 0.02, 0.0, 1.0)
+            w = held(px, py)
+            sh = share(px, py) if share is not None else None
             for t in range(len(px) - 1):
                 p0 = (float(px[t]), float(py[t]), float(pz[t]))
                 p1 = (float(px[t + 1]), float(py[t + 1]), float(pz[t + 1]))
                 L = math.dist(p0[:2], p1[:2])
                 k_flow = 1.0
                 if abs(p1[2] - p0[2]) > 0.02 * L:
-                    held = min(w[t], w[t + 1])
-                    k_flow = 1.0 + held if p1[2] < p0[2] else 1.0 - held
+                    h = min(w[t], w[t + 1])
+                    if p1[2] > p0[2]:
+                        k_flow = 1.0 - h
+                    elif not downhill:
+                        k_flow = 1.0 + h
                 if scale is not None:
                     k_flow *= 0.5 * (scale[t] + scale[t + 1])
+                if sh is not None:
+                    k_flow *= 0.5 * (sh[t] + sh[t + 1])
                 move(p0, p1, e=e_per_mm * L * k_flow)
                 info["length_mm"] += L
                 info["time_s"] += L / cfg.speed
                 info["moves"] += 1
             return (float(px[-1]), float(py[-1]), float(pz[-1]))
+
+        def glide(path):
+            """From where the nozzle is along ``path`` (XY points), ``cfg.glide`` clear of the
+            top all the way; returns where it ends, up in the air over the last point."""
+            bracket(False)
+            P = _densify(np.vstack([np.asarray(pos[:2], float)[None, :], np.asarray(path, float)]), 0.25)
+            pts = np.column_stack([P, clear(P[:, 0], P[:, 1]) + cfg.glide])
+            pts[0, 2] = max(pts[0, 2], pos[2])
+            cur = pos
+            for q in pts[_simplify(pts, 0.02)]:
+                q = (float(q[0]), float(q[1]), float(q[2]))
+                if math.dist(cur, q) > 1e-6:
+                    move(cur, q, f=f_travel)
+                    info["time_s"] += max(math.dist(cur[:2], q[:2]) / cfg.travel_speed,
+                                          abs(q[2] - cur[2]) / cfg.z_speed)
+                    cur = q
+            return cur
 
         if _one_way(mask, mx0, my0, 0.05, surface) >= ONE_WAY:
             # the top slopes one way (a ramp, a roof): straight lines down it
@@ -681,22 +935,34 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
                     prev_k = k
         else:
             # curved every way (waves, domes): lines that bend with the slope, evenly spaced, so
-            # the direction of the ironing changes smoothly and leaves no seams between areas
+            # the direction of the ironing changes smoothly and leaves no seams between areas;
+            # on the flat (a crown) they turn to the slicer's direction. Each is ironed downhill,
+            # so each line gets its own plastic, and the nozzle glides back up the next.
             info["curved"] = True
-            paths = _streamlines(mask, mx0, my0, 0.05, surface, cfg.spacing)
-            scales = _local_spacing(paths, cfg.spacing)
-            for line, scale in _in_order(paths, scales, pos[:2]):
+            paths = _streamlines(mask, mx0, my0, 0.05, surface, cfg.spacing, phi0=_main_direction(slicer))
+            scales = _local_spacing(paths, cfg.spacing, mask, mx0, my0, 0.05)
+            pieces = _downhill_pieces(paths, scales, need, held)
+            for line, scale, climb in _downhill_order(pieces, pos[:2]):
                 px, py = line[:, 0], line[:, 1]
                 start = (float(px[0]), float(py[0]), float(need(px[:1], py[:1])[0]))
-                gap = math.dist(pos[:2], start[:2])
-                if gap <= 2.0 and _inside_all(mask, mx0, my0, 0.05, pos[:2], start[:2]):
-                    # over to the next line just clear of the top: sliding across the lines
+                gap = math.dist(pos[:2], (float(px[-1]), float(py[-1])) if climb else start[:2])
+                if gap <= 2.0 and _inside_all(mask, mx0, my0, 0.05, pos[:2], line[-1] if climb else line[0]):
+                    # over to the line and up it just clear of the top: sliding across the lines
                     # already ironed would mark them
-                    travel(pos, start, retract=False, hop=0.1)
+                    top = glide(line[::-1] if climb else line[:1])
+                    move(top, start, f=f_travel)
+                    info["time_s"] += abs(top[2] - start[2]) / cfg.z_speed
+                elif climb:
+                    travel(pos, (float(px[-1]), float(py[-1]), float(need(px[-1:], py[-1:])[0])), retract=gap > 2.0)
+                    pos = (float(px[-1]), float(py[-1]), float(need(px[-1:], py[-1:])[0]))
+                    top = glide(line[::-1])
+                    move(top, start, f=f_travel)
+                    info["time_s"] += abs(top[2] - start[2]) / cfg.z_speed
                 else:
                     travel(pos, start, retract=gap > 2.0)
                 info["hops"] = info.get("hops", 0) + 1
-                pos = iron(px, py, scale)
+                info["climbs"] = info.get("climbs", 0) + int(climb)
+                pos = iron(px, py, scale, downhill=True)
         # end where the slicer's ironing ended, so its next moves carry on from there
         last = lines[b].move
         end = (last.x1, last.y1, max(last.z1, float(need([last.x1], [last.y1])[0])))

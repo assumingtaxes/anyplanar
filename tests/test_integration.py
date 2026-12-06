@@ -92,6 +92,17 @@ def test_bambu_slice_command(home):
     assert cmd[cmd.index("--min-save") + 1].startswith("--")
 
 
+def test_stand_in_slicer_gets_supports_and_infill(home):
+    """PrusaSlicer, standing in for Bambu Studio in tests, gets the Supports switch and the infill
+    as flags (Bambu Studio reads them from the profile files)."""
+    app = bs.SlicerApp("prusa", ["prusa-slicer"], "prusa-slicer")
+    profiles = bs.write_profiles(home / "profiles", engine.Options())
+    cmd, _ = bs.slice_command(app, home / "m.3mf", home, profiles, "Cool Plate", supports=True, infill_percent=10)
+    assert "--support-material" in cmd and cmd[cmd.index("--fill-density") + 1] == "10%"
+    cmd, _ = bs.slice_command(app, home / "m.3mf", home, profiles, "Cool Plate")
+    assert "--support-material" not in cmd
+
+
 def test_plate_names_are_bambu_bed_types():
     # s_keys_map_BedType in Bambu Studio's src/libslic3r/PrintConfig.cpp
     bambu = {"Cool Plate", "Engineering Plate", "High Temp Plate", "Textured PEI Plate", "Supertack Plate",

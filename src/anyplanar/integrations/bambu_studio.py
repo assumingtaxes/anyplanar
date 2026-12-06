@@ -270,9 +270,11 @@ def _popen_kwargs() -> dict:
 
 def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Path, Path, Path],
                   plate_type: str, iron: bool = False, prepared: dict | None = None,
-                  filament: dict | None = None) -> tuple[list[str], Path]:
+                  filament: dict | None = None, supports: bool = False,
+                  infill_percent: int | None = None) -> tuple[list[str], Path]:
     """The slicer's command line. ``filament`` is the app's filament spec (data/filaments): Bambu
-    Studio reads it from the profile files; the PrusaSlicer stand-in gets its limits as flags."""
+    Studio reads it, the supports and the infill from the profile files; the PrusaSlicer stand-in
+    gets them as flags."""
     machine, process, fil = profiles
     if app.kind == "prusa":
         out = outdir / "sliced.gcode"
@@ -292,6 +294,11 @@ def slice_command(app: SlicerApp, model: Path, outdir: Path, profiles: tuple[Pat
                       "--retract-length", f"{filament['retraction_mm']:g}"]
             if filament.get("slicer_overrides", {}).get("sparse_infill_pattern") == "gyroid":
                 extra += ["--fill-pattern", "gyroid"]
+        if infill_percent is not None:
+            extra += ["--fill-density", f"{int(infill_percent)}%"]
+        if supports:
+            # PrusaSlicer's defaults match Bambu Studio's where it matters here: 0.2 mm gap
+            extra += ["--support-material", "--support-material-contact-distance", "0.2"]
         return app.cmd + ["--export-gcode", "--load", str(ini)] + extra + ["--output", str(out), str(model)], out
     out = outdir / "sliced.gcode.3mf"
     # --min-save leaves the (squashed) model out of the 3MF, like Bambu Studio's own "Export plate
@@ -378,7 +385,9 @@ def _slice_once(app, model, workdir, options, progress, timeout, prepared, flat=
 
     cmd, out = slice_command(app, model, outdir, profiles, options.plate_type,
                              iron=getattr(options, "ironing", "off") != "off", prepared=prepared,
-                             filament=filament(getattr(options, "filament", None)))
+                             filament=filament(getattr(options, "filament", None)),
+                             supports=bool(getattr(options, "supports", False)),
+                             infill_percent=getattr(options, "infill_percent", None))
     (workdir / "slice_command.txt").write_text(" ".join(shlex.quote(c) for c in cmd))
     log = open(workdir / "slice_log.txt", "w", encoding="utf-8", errors="replace")
     t0 = time.time()

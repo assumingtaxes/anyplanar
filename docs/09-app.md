@@ -78,8 +78,9 @@ steepest ones. Its flat copy shows how the steps grow wider as the slope gets sh
 If you change a setting afterwards, the flat copy no longer matches and the button comes back.
 
 Expect the smooth print to take longer: in PLA the flat ramp takes about 13 minutes in Bambu Studio's
-estimate and the smooth one about 20 (25 with *Smooth* ironing; 0.1.9's estimates). Its curved layers
-get very thin at the low end, so it needs more solid top layers there: 12 (29 up to 0.1.9).
+estimate and the smooth one about 16 with *Grip* ironing, 20½ with *Smooth* (0.1.10's estimates; 20 and
+25 in 0.1.9, whose solid top was thicker). Its curved layers get very thin at the low end, so it needs
+more solid top layers there: 12 (29 up to 0.1.9).
 
 anyplanar runs once at a time: opening it again while it's open brings the open window forward, and a
 model opened with it (for example dropped on its icon) appears there.
@@ -112,8 +113,10 @@ The practice models print in minutes, so change one thing per print and compare.
    slope; on slopes, plastic goes down on the downhill strokes, where the trailing edge of the tip
    smooths it in. It is slower: about 10 minutes of ironing on the ramp against Grip's 5½. The
    time grows with the area of the top, so the wave (60 × 60 mm, all of it curved) takes about
-   28 minutes and the dome about 19 (estimates; the print time shown includes it). Wider *Line
-   spacing* and a higher *Speed* cut it: 0.2 mm at 30 mm/s takes about 11½ minutes on the wave.
+   29 minutes and the Dome about 30 (estimates; the print time shown includes it). On tops that
+   curve every way the nozzle glides back up after each line since 0.1.10, and the Dome's two
+   ironing runs overlap where they blend (the Dome took 19 minutes in 0.1.9). Wider *Line
+   spacing* and a higher *Speed* cut it: 0.2 mm at 30 mm/s takes about 12 minutes on the wave.
 3. **Smooth, one setting at a time:**
    - still rough or grainy: lower *Flow* (8 %, then 5 %), or slow down (15 mm/s);
    - fine lines still visible: closer *Line spacing* (0.08–0.1 mm) or a little more *Press* (0.07 mm);
@@ -136,11 +139,11 @@ the safety check are the same. What changes is handled for you when you pick a T
 - **It melts slowly.** Bambu Studio's profiles let Generic TPU melt 3.2 mm³ a second and TPU 90A
   2.8, against PLA's 21; TPU 95A HF manages 12. The slicer plans for that, and where curved layers
   come out thicker than it planned, anyplanar slows those moves down to the same limit. Expect
-  Generic TPU and TPU 90A to take about three times as long as PLA (Bambu Studio's estimates:
-  the ramp 65 minutes against 20, the wave 1 h 34 min against 31), and TPU 95A HF about as long
-  as PLA (the dome: 27½ minutes). With *Smooth*, the extra time its ironing adds is about half
-  as much again in TPU (15 mm/s) as in PLA: 8 minutes on the ramp against 5, 24 on the wave
-  against 15.
+  Generic TPU and TPU 90A to take two and a half to three times as long as PLA (Bambu Studio's
+  estimates for 0.1.10: the ramp 44 minutes against 15½, the wave 1 h 6 min against 26), and TPU
+  95A HF about a third longer (the Dome: 31 minutes against 24). With *Smooth*, the extra time
+  its ironing adds is about half as much again in TPU (15 mm/s) as in PLA: 8 minutes on the
+  ramp against 5, 24 on the wave against 16, 27 on the Dome against 20.
 - **It retracts less.** Each TPU's own retraction (0.4 mm for Generic TPU, 0.8 mm for Bambu's)
   is used everywhere, Smooth ironing's own travels included: long retractions jam soft filament.
 - **Its infill is gyroid**, which flexes evenly in every direction.
@@ -182,7 +185,9 @@ with *Smooth* (0.1.9) came out much better than without it, with four flaws, whi
   setting). Now every line is ironed downhill with its own plastic, within ±5 % of the setting.
 
 Ironing the Dome this way takes longer: about 37 minutes in TPU at 15 mm/s (about 24 in 0.1.9).
-A wider *Line spacing* cuts it in proportion.
+In Bambu Studio's estimate the whole Dome in TPU 95A HF with *Smooth* takes about 58 minutes: 31
+of printing and 27 more for the ironing than its own would take. A wider *Line spacing* cuts the
+ironing in proportion.
 
 A test plan, one change per print as with PLA:
 
@@ -306,7 +311,7 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
 | TPU (0.1.7): Generic TPU, Bambu TPU 95A HF, Bambu TPU 90A | **tested** with PrusaSlicer standing in for Bambu Studio: the ramp and the ring in Generic TPU with Smooth, the dome in 95A HF and the wave in 90A with Smooth all pass the safety check, and no move of the finished files melts faster than the filament allows (within 1 %, the rounding of the written coordinates; before a fix in 0.1.7, edge polish let the ring in Generic TPU reach 3.63 mm³/s against 3.2). Through Bambu Studio 2.9.2 (the **bambu-studio** CI job): the ramp in Generic TPU with Smooth (1 h 5 min + 8 min ironing), the dome in 95A HF (27½ min) and the wave in 90A with Smooth (1 h 34 min + 24 min) pass the safety check, their files carry the TPU's own profile, type and temperature, and their fastest moves melt 3.21, 12.14 and 2.89 mm³/s against 3.2, 12 and 2.8 (90A's flow ratio is 1.029). **Printed** on a P1S: the ramp in TPU with Smooth, "works great" |
 | the ring and slope_steps samples (0.1.7) | **tested** with PrusaSlicer standing in: both with ironing Off, Grip and Smooth pass the safety check (the ring failed it with ironing on up to 0.1.6; see *When something goes wrong*). The ring is mostly out of reach of curved layers (2 %: its crown is steeper than the nozzle's flat can follow), so it tests edge polish and the safety check; slope_steps (all of it curved) tests how steep a slope curved layers follow. Through Bambu Studio 2.9.2: the ring with Smooth (11 min 57 s + 1 min ironing, 2 % in reach) and slope_steps with Grip (20 min 24 s, all in reach) pass the safety check. **Not yet printed** |
 | curved layers in passes (0.1.9): the Dome's middle printed last | **tested** with PrusaSlicer standing in (`tests/test_passes.py`): the Dome is all in reach (70 % with one set of curved layers), and its middle's layers come after all the others; with *Careful*, *Standard*, Smooth ironing and TPU 95A HF it passes the safety check without the head touching anywhere. The other samples' files are unchanged. Through Bambu Studio 2.9.2 (the **bambu-studio** CI job): the Dome is all in reach in PLA with Smooth (27 min 59 s + 9 min ironing; 0.1.8: 70 % in reach, 29 min 35 s + 9 min) and in TPU 95A HF (26 min 7 s; 0.1.8: 27 min 30 s), all 39,765 printing moves of its middle come after those of the rest, and both pass the safety check. The other samples' print times are unchanged, within the few seconds by which Bambu Studio's own estimate varies from run to run. **Printed** on a P1S (the Dome in TPU 95A HF with Smooth): "MUCH better", but with a ring where the passes meet, spokes at the crown, top lines crossing at the ring, and lines down the slope that can be felt (reflections, not specks; nothing to pull off). The ironed top was much stiffer than the sides. All of these are worked on in 0.1.10 |
-| even top skin, softer top, Smooth ironing downhill (0.1.10) | **tested** with PrusaSlicer standing in (`tests/test_passes.py`, `tests/test_ironing.py`): the Dome's top 1 mm is in even 0.2 mm layers on more than 95 % of it outside the second pass's rim (on the rim, pass 1's top layers carry the skin on), its second pass has 8 layers (7), and every sample passes the safety check without the head touching. Solid top layers: Dome and wave 5 (13), slope_steps 7 (16), rim 6 (15), ramp 12 (29), and the prints take 20–30 % less time (the Dome 26 min 6 s against 34 min 50 s). Smooth on the TPU Dome: every stroke on the slopes downhill, plastic per area 0.95–1.05 of the setting (5th–95th percentile; 0.5–1.5 in bands in 0.1.9), the two passes' ironing blended over 1.5 mm; ironing takes about 37 min (about 24). **Not yet printed** |
+| even top skin, softer top, Smooth ironing downhill (0.1.10) | **tested** with PrusaSlicer standing in (`tests/test_passes.py`, `tests/test_ironing.py`): the Dome's top 1 mm is in even 0.2 mm layers on more than 95 % of it outside the second pass's rim (on the rim, pass 1's top layers carry the skin on), its second pass has 8 layers (7), and every sample passes the safety check without the head touching. Solid top layers: Dome and wave 5 (13), slope_steps 7 (16), rim 6 (15), ramp 12 (29), and the prints take 20–30 % less time (the Dome 26 min 6 s against 34 min 50 s). Smooth on the TPU Dome: every stroke on the slopes downhill, plastic per area 0.95–1.05 of the setting (5th–95th percentile; 0.5–1.5 in bands in 0.1.9), the two passes' ironing blended over 1.5 mm; ironing takes about 37 min (about 24). Through Bambu Studio 2.9.2 (the **bambu-studio** CI job) all 11 cases pass the safety check: the Dome in TPU 95A HF with Smooth 30 min 52 s + 27 min ironing, in PLA 23 min 46 s + 20 min (0.1.9: 27 min 59 s + 9 min); the wave with Smooth 26 min 9 s + 16 min (31 min 4 s + 15 min), in TPU 90A 1 h 6 min 23 s + 24 min (1 h 34 min 6 s + 24 min); the ramp with Grip 15 min 47 s (20 min 6 s), with Smooth 15 min 34 s + 5 min (19 min 43 s + 5 min), in Generic TPU with Smooth 44 min 25 s + 8 min (1 h 4 min 58 s + 8 min); the rim with Smooth 10 min 30 s + 1 min (11 min 57 s + 1 min); slope_steps with Grip 17 min 35 s (20 min 28 s). 0.1.10's first build ironed the wave for 173 min (224 in TPU 90A): its lines closed into loops. Fixed before release (`docs/05-algorithms.md`, *The crown*; `tests/test_ironing.py`). **Not yet printed** |
 | flat copy to compare (0.1.8) | **tested** with PrusaSlicer standing in (`tests/test_app.py::test_flat_copy_to_compare`): the ramp's flat copy is printed in flat layers to its full height, saved next to the smooth file, and marked out of date once a setting it was sliced with changes. The settings it hands Bambu Studio are the vendor profile plus the user's choices, none of the squashed slice's (`tests/test_integration.py`). The **bambu-studio** CI job slices flat copies through Bambu Studio and checks them. With Bambu Studio 2.9.2: the ramp in PLA, 72 flat layers to 14.4 mm in 13 min 2 s (the smooth ramp: 20 min 8 s), and slope_steps in Generic TPU with ironing, 62 layers in 37 min 16 s with gyroid infill and Bambu Studio's top ironing. Both carry the right filament and hold no model, so Bambu Studio opens them on Preview. **Not yet printed** |
 | editable project 3MF + `post_process` hook inside Bambu Studio | written from Bambu Studio's source, **not yet run** (marked beta in the app) |
 | native window (pywebview) and file dialogs on Windows/macOS | opened on Windows by a user with 0.1.0, which froze on the next launch; the fix in 0.1.1 is **not yet confirmed on Windows**. The single-instance handover is tested in the browser mode (`tests/test_app.py`) |

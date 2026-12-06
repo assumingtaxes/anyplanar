@@ -46,6 +46,23 @@ def test_check_catches_tip_below_earlier_layers():
     assert not r.ok and r.worst_collision_mm > 0.9
 
 
+def test_tip_is_checked_where_it_goes_not_where_it_already_is():
+    # A layer ends with its last line raised a little (edge polishing) and then back down to the
+    # layer's height; the next layer lifts off from that very point. The lift starts below the
+    # raised line next to it, but the nozzle is only where it already was (the unrotated TPU
+    # ramp in two passes: 1 point, 0.003 mm past the tolerance). Going down to it from elsewhere
+    # is still caught.
+    head = engine.head_model("careful")
+    raised = [G.Line("", G.Move(100, 100, 2.0, 100, 100.1, 2.12, e=0.01, layer=0), modified=True),
+              G.Line("", G.Move(100, 100.1, 2.12, 100, 100.2, 2.0, e=0.01, layer=0), modified=True)]
+    lift = G.Line("", G.Move(100, 100.2, 2.0, 100, 100.2, 2.4, e=0.0, layer=1), modified=True)
+    r = check_program(raised + [lift], head, expected_max_z=3.0, max_slope_deg=0.0)  # tip tolerance 0.05
+    assert r.ok, r.problems
+    back = G.Line("", G.Move(100, 105, 2.4, 100, 100.15, 2.0, e=0.0, layer=1), modified=True)
+    r = check_program(raised + [back], head, expected_max_z=3.0, max_slope_deg=0.0)
+    assert not r.ok and r.collision_points > 0 and r.worst_collision_mm > 0.06
+
+
 def test_check_catches_body_box_hits():
     head = engine.head_model("careful")
     wall = _wall(12.0)

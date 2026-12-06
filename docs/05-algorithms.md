@@ -98,19 +98,79 @@ still produced but some columns exceed the thickness bounds.
 **Properties:** monotone per column (invertible), C⁰ (kinks at z_b and T — acceptable because they are layer
 boundaries in slicer space), identity below z_b so the first layers and the bed adhesion are untouched.
 
+### 3.1 Curved layers in passes (0.1.9) — `plan_passes`, `build_field`
+
+The envelope of §2.3 assumes the worst case: every other point of the top already at its final height. On
+a dome that keeps the middle out of reach. To print the crown, the fan ducts (about 5 mm above the tip,
+10–24 mm out in ±X) pass over the flanks, which by then are printed up to the top. With one set of curved
+layers the Dome sample was 70 % in reach (*Careful*), and its middle stair-stepped in flat layers.
+
+Printing the middle **last** gets it in reach. When its layers go down the flanks are finished, so they are
+lower than the middle and no longer grow; the head clears them by the same rule that made the flanks
+printable. So the plan is made in passes (`max_curved_passes`, 2 by default):
+
+1. **Pass 1** bends every column up to the printable envelope T₁ of S, as before. Where S stays more than
+   0.05 mm above T₁, over pieces of at least 4 mm², is the *cap*: what pass 1 can't reach.
+2. **Pass 2** covers the cap grown by the moat's reach (below), within the part: the region R. Its top T₂
+   is the printable envelope of S over R alone. The finished rest is no obstacle there.
+3. **The moat.** Pass 2 has `layers = ⌈depth / (j_max·h)⌉` slicer layers (depth = the cap's largest
+   S − T₁). Each is at least h_min only if pass 1 stops at least `floor = j_min·layers·h` below T₂.
+   So inside R pass 1's top is lowered: `carved = min(T₁, S − dd, T₂ − least)`. The drop
+   `dd = clip(0.4·dist, 0, moat)` grows from the finished surface around R (`dist` = distance to it) at a
+   slope of 0.4, which the head can follow. `least = floor·clip(dd/moat, 0, 1)` and
+   `moat = max(depth/3, floor)`. Where R reaches the part's own edge there is nothing to meet, and the full
+   moat goes to the edge. The envelope is run again on the carved top. A cell outside R that it lowers
+   joins R (grown by 2 cells), and T₂ is worked out again, for at most 3 rounds.
+4. **The rim.** Near R's edge the moat is shallow, too shallow for `layers` layers of h_min. A column
+   that ends in pass 2 keeps fewer slicer layers there, `b = min(layers·h, th/j_min)`, with
+   th = T₂ − carved, so each is h_min. The rim steps down in 0.08 mm steps instead of squeezing layers
+   thinner than the printer can lay them. Where more is printed above the column (S − top > 0.05 mm, or a
+   later pass covers it), the band stays whole. Otherwise the layers above would start at different slicer
+   heights from column to column, and the slicer would print some of them while the pass below is still
+   under way. On the ramp left unturned, an early plan with three passes did that, and the head went
+   0.36 mm into the print at 2,237 points.
+5. **The check.** `plan_clearance` follows the slicer layers above pass 1's top in print order. At each
+   layer the printed height is H = min(S, real z of that layer) on the part. Every head component of §2.4
+   must clear it: max-filter(H) − h_comp − allowance against the nozzle's height where the layer adds
+   material. If anything is more than 0.05 mm short, the field is built again with one pass fewer
+   (`report["dropped_passes"]`).
+
+A column is then a chain of knots: identity up to z_b, pass 1's band to (T₁, Z₁′), and on top of it
+pass 2's band (th real, b slicer). Above the last top the map is a shifted identity. The slicer slices one
+model. Pass 2's layers are the only ones in R above Z₁′, and the tiers line up, so all of pass 2 comes
+after all of pass 1 in the program. A third pass would have to lower pass 2 under it, where pass 2's
+layers are already h_min thin, so two is the limit for now.
+
+The Dome (*Careful*):
+
+- pass 2 covers r ≤ 18.3 mm around the middle: a cap of 846.6 mm², 1,058.6 mm² with the moat;
+- 1.74 mm deep, in 7 slicer layers from 0.08 to 0.25 mm thick (median 0.095), with 146.5 mm² of stepped
+  rim; at worst the plan check finds the head 0.025 mm short of clearing (it allows 0.05);
+- all of the top is in reach (70 % in one pass), in 36 bent layers instead of 30;
+- with PrusaSlicer standing in, the print time stays about the same (34 min 50 s against 35 min 19 s), and
+  edge polish has 968 moves to make instead of 6,357.
+
+*Standard* reaches the same with 5 layers over r ≤ 15.6 mm. The wave, the ramp (turned), the rim and
+slope_steps get no second pass, and their files are unchanged byte for byte. The ramp left unturned gets
+one: 62 % in reach instead of about 35 %.
+
 ## 4. Warp → slice → unwarp — `toolpath/warp.py`
 
 1. **Refine** the mesh where it will bend (z > z_b) so straight edges stay accurate after warping:
    red/green conforming subdivision — each pass marks the longest edge of every triangle whose longest edge
    exceeds `max_edge` (default 1 mm, only near/above z_b); a marked edge is split for *both* triangles that
    share it, so each triangle ends up with 1, 2 or 3 split edges and is cut in the matching pattern (no
-   T-junctions); repeat until no edge is too long.
+   T-junctions); repeat until no edge is too long. With passes (§3.1), edges near where a pass's layers
+   end (pass edges and the stepped rim, plus 2 cells) are cut to 0.25 mm
+   (`mesh_refine_detail_edge_mm`). With 1 mm edges, the bent rim cut corners by up to 0.22 mm; with
+   0.25 mm edges, by 0.056 mm.
 2. **Warp** vertices z → z′. 3MF written in slicer space.
 3. **Slice** with the stock profile + overrides: arc fitting OFF (G2/G3 cannot be unwarped exactly),
    monotonic top lines, Z hop type "Normal Lift". `top_shell_layers` = ⌈skin / (h · J_min)⌉, at least
    the vendor's 5 and at most 40: the band keeps its layer count but layers thin to J·h, so the
    top's real thickness is k·h·J, thinnest where the target top is lowest (`engine.top_shell_layers`,
-   skin 1 mm by default; the ramp: J_min 0.18, k = 29). Ironing is OFF unless the app's *Iron the
+   skin 1 mm by default; the ramp: J_min 0.18, k = 29). With passes, k is counted down from the top through
+   each pass's band at its own J = th/b, then into pass 1's (the Dome: 13). Ironing is OFF unless the app's *Iron the
    top* is Grip or Smooth; then it is `top` (every top surface), with Bambu Studio's own ironing
    settings (10 % flow, lines 0.15 mm apart, 30 mm/s). With *Top lines down the slope* and a top
    whose slope runs mostly one way (slope-weighted coherence of the doubled gradient angle ≥ 0.5),
@@ -172,7 +232,9 @@ boundaries in slicer space), identity below z_b so the first layers and the bed 
    share moves over gradually, from none where the opening touches to all of it where it is held
    0.02 mm off, so no edge shows where the slope crosses that line. Straight lines are joined by an ironing turn; other jumps lift by 0.4 mm over the printed
    top (retracting when longer than 2 mm, by the filament's own retraction). The run ends where the slicer's ended, with its feed
-   rate, so its wipe and retraction carry on unchanged. Bambu Studio brackets each ironing path with
+   rate, so its wipe and retraction carry on unchanged. With passes (§3.1), the last run also irons all of
+   the last pass's area: the slicer irons its top, not the rim where its layers step down to meet the top
+   around it. Bambu Studio brackets each ironing path with
    `M1031 S1` / `M1031 S0` (`IRONING_EXTRUSIONS_START/END`); Smooth drops the slicer's and writes its
    own around its paths, never around a hop.
 5. **Travel**: v0 relies on the slicer's z-hop (in slicer space, unwarped to real space) — adequate for the
@@ -243,3 +305,8 @@ only bob the nozzle up and back down.
   Ironing is checked but not deposited: it adds a tenth of a layer, and on a slope its nozzle rides on
   the uphill edge of its flat, above the printed top under it. Deposited (0.1.6), its heights made the
   ring sample's outer wall, printed earlier in the same layer, fail the check (`safety.py`).
+  The tip is checked where it goes: a bent move that starts exactly where the checked bent move before it
+  ended skips its first point. The nozzle was there already, and the layer it finished counts as fresh
+  material there. Without this rule, the unturned ramp in two passes (TPU) was refused at one point,
+  0.003 mm past the tolerance: a layer change lifting off from where the layer's last bent move ended. A
+  move that comes down to that point from elsewhere is still checked (`tests/test_safety.py`).

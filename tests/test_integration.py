@@ -6,9 +6,8 @@ import shutil
 import zipfile
 from pathlib import Path
 
-import pytest
-
 import numpy as np
+import pytest
 
 from anyplanar import engine, postprocess
 from anyplanar.io.meshio import load_mesh
@@ -241,4 +240,11 @@ def test_bambu_end_of_print_lift_follows_the_curved_top(home):
     moves = [ln.move for ln in G.parse(text) if ln.move is not None]
     k = max(i for i, m in enumerate(moves) if m.e > 0 and m.xy_length > 0)
     lift = [m for m in moves[k + 1:] if m.z1 != m.z0]
-    assert lift and min(m.z0 for m in lift) >= moves[k].z1 - 0.05  # nothing goes down into the part
+    assert lift
+    # nothing goes down into the part: the wipe and the lift stay on or above the finished top
+    # (which curves everywhere on the dome: its middle is printed last, in a second pass)
+    top = engine.shift_field(job.field(), *report["offset_mm"])
+    for m in moves[k + 1:]:
+        t = np.linspace(0.0, 1.0, 6)
+        x, y, z = m.x0 + (m.x1 - m.x0) * t, m.y0 + (m.y1 - m.y0) * t, m.z0 + (m.z1 - m.z0) * t
+        assert np.all(z >= top.top_at(x, y) - 0.05), m

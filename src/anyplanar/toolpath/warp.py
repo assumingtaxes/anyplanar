@@ -23,18 +23,29 @@ from ..io.threemf import Mesh
 
 
 def refine_mesh(mesh: Mesh, max_edge: float, z_range: tuple[float, float] | None = None,
-                max_iter: int = 20) -> Mesh:
+                max_iter: int = 20, fine=None) -> Mesh:
     """Split edges longer than ``max_edge`` until none remain (optionally only edges touching
-    the z-band ``z_range``). Conforming: neighbours always share split vertices."""
+    the z-band ``z_range``). Conforming: neighbours always share split vertices.
+
+    ``fine = (needs_detail, edge)``: edges whose ends or midpoint ``needs_detail(x, y)`` flags
+    are split down to ``edge`` instead (where the warp bends sharply sideways)."""
     V = mesh.vertices.copy()
     F = mesh.faces.copy()
-    for _ in range(max_iter):
+    for _ in range(max_iter + (int(math.ceil(math.log2(max_edge / fine[1]))) if fine else 0)):
         e = np.stack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]], axis=1)  # (M,3,2)
         ek = np.sort(e, axis=2).reshape(-1, 2)
         uniq, inv = np.unique(ek, axis=0, return_inverse=True)
         inv = inv.reshape(-1, 3)
         L = np.linalg.norm(V[uniq[:, 0]] - V[uniq[:, 1]], axis=1)
-        long_ = L > max_edge
+        limit = np.full(len(uniq), float(max_edge))
+        hot = None
+        if fine is not None:
+            needs, edge = fine
+            a, b = V[uniq[:, 0]], V[uniq[:, 1]]
+            mid = 0.5 * (a + b)
+            hot = needs(a[:, 0], a[:, 1]) | needs(b[:, 0], b[:, 1]) | needs(mid[:, 0], mid[:, 1])
+            limit[hot] = float(edge)
+        long_ = L > limit
         if z_range is not None:
             zlo, zhi = z_range
             zmax = np.maximum(V[uniq[:, 0], 2], V[uniq[:, 1], 2])
@@ -48,6 +59,10 @@ def refine_mesh(mesh: Mesh, max_edge: float, z_range: tuple[float, float] | None
         longest = np.argmax(tri_L, axis=1)
         mark = np.zeros(len(uniq), bool)
         cand = long_[inv[np.arange(len(F)), longest]]
+        if hot is not None:
+            # an edge too long for the detail zone splits its triangle's longest edge (which may
+            # be short enough for its own place): bisecting the longest keeps the shapes sound
+            cand |= (long_ & hot)[inv].any(axis=1)
         mark[inv[np.arange(len(F)), longest][cand]] = True
         mid_index = np.full(len(uniq), -1)
         mids = np.nonzero(mark)[0]

@@ -19,11 +19,11 @@ from pathlib import Path
 import numpy as np
 
 from .geometry.clearance import ToolheadModel, max_slope_from_flat, printable_envelope
-from .geometry.heightfield import HeightField, rasterize_upper_envelope
+from .geometry.heightfield import rasterize_upper_envelope
 from .io import bambu
 from .io import gcode as G
 from .io.threemf import load_3mf, save_3mf
-from .layers.field import ColumnRampField, build_column_ramp
+from .layers.field import ColumnRampField, build_field
 from .planning.feed import limit_program
 from .toolpath.warp import refine_mesh, unwarp_gcode, warp_mesh
 
@@ -70,11 +70,11 @@ def cmd_plan(a) -> int:
     head = _head(a.head)
     res = d["collision_check_resolution_mm"]
     hf = rasterize_upper_envelope(mesh, res=res)
-    T = printable_envelope(hf.z, res, head, layer_allowance=d["layer_allowance_mm"])
-    field = build_column_ramp(HeightField(hf.grid, T), d["nominal_layer_height_mm"], d["min_layer_thickness_mm"],
-                              d["max_layer_thickness_mm"], first_layer_h=d["first_layer_height_mm"],
-                              smooth_sigma_mm=d["envelope_smoothing_sigma_mm"])
-    refined = refine_mesh(mesh, d["mesh_refine_max_edge_mm"], z_range=(field.z_base, np.inf))
+    field = build_field(hf, head, d["layer_allowance_mm"], d["nominal_layer_height_mm"], d["min_layer_thickness_mm"],
+                        d["max_layer_thickness_mm"], first_layer_h=d["first_layer_height_mm"],
+                        smooth_sigma_mm=d["envelope_smoothing_sigma_mm"], max_passes=int(d.get("max_curved_passes", 2)))
+    fine = (field.needs_detail, d.get("mesh_refine_detail_edge_mm", 0.25)) if field.passes > 1 else None
+    refined = refine_mesh(mesh, d["mesh_refine_max_edge_mm"], z_range=(field.z_base, np.inf), fine=fine)
     warped = warp_mesh(refined, field)
     save_3mf(out / "warped.3mf", warped)
     field.save(out / "field.npz")

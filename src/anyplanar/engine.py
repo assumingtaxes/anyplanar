@@ -38,7 +38,7 @@ from .io import bambu
 from .io import gcode as G
 from .io.meshio import load_mesh, unit_warning
 from .io.threemf import Mesh, save_3mf
-from .layers.field import ColumnRampField, build_column_ramp
+from .layers.field import ColumnRampField, build_field
 from .planning.feed import limit_program
 from .safety import check_program
 from .toolpath import ironing, zaa
@@ -211,7 +211,7 @@ def choose_rotation(mesh: Mesh, head: ToolheadModel, allowance: float, step: int
 def shift_field(field: ColumnRampField, dx: float, dy: float) -> ColumnRampField:
     g = field.target.grid
     tg = HeightField(Grid(g.x0 + dx, g.y0 + dy, g.res, g.nx, g.ny), field.target.z)
-    return ColumnRampField(tg, field.z_base, field.z_top_slicer, field.nominal_h, field.report)
+    return ColumnRampField(tg, field.z_base, field.z_top_slicer, field.nominal_h, field.report, stages=field.stages)
 
 
 def _b64(a: np.ndarray) -> str:
@@ -328,7 +328,13 @@ def analyze(job: Job, options: Options | None = None, progress: Progress = _noop
         raise EngineError("This part doesn't fit on the P1S plate (256 × 256 mm).")
     progress("analyze", 0.6, "Mapping the top surface")
     hf = rasterize_upper_envelope(mesh, ANALYSIS_RES, upward_only=True)
-    T = printable_envelope(hf.z, ANALYSIS_RES, head, allowance)
+    progress("analyze", 0.7, "Planning curved layers")
+    # curved layers over the whole part, then (where the print head can't reach the middle while
+    # the rest is printed) more curved layers over the middle alone, printed after the rest
+    field = build_field(hf, head, allowance, d["nominal_layer_height_mm"], d["min_layer_thickness_mm"],
+                        d["max_layer_thickness_mm"], first_layer_h=d["first_layer_height_mm"],
+                        smooth_sigma_mm=d["envelope_smoothing_sigma_mm"], max_passes=int(d.get("max_curved_passes", 2)))
+    T = field.top.z  # the top the curved layers reach in the end
     valid = ~np.isnan(hf.z)
     clamp = np.where(valid, hf.z - T, np.nan)
     slope = hf.slope_deg()
@@ -338,10 +344,6 @@ def analyze(job: Job, options: Options | None = None, progress: Progress = _noop
     curved_area = float(curved.sum() * cell)
     smooth_curved = float((curved & reach).sum() * cell)
     smooth_share = smooth_curved / curved_area if curved_area > 0 else 1.0
-    progress("analyze", 0.8, "Planning curved layers")
-    field = build_column_ramp(HeightField(hf.grid, T), d["nominal_layer_height_mm"], d["min_layer_thickness_mm"],
-                              d["max_layer_thickness_mm"], first_layer_h=d["first_layer_height_mm"],
-                              smooth_sigma_mm=d["envelope_smoothing_sigma_mm"])
     g = hf.grid
     np.savez_compressed(job.dir / "analysis.npz", S=hf.z, T=T, grid=np.array([g.x0, g.y0, g.res, g.nx, g.ny], float))
     field.save(job.dir / "field.npz")
@@ -365,6 +367,10 @@ def analyze(job: Job, options: Options | None = None, progress: Progress = _noop
                   "touch the part. Edge polishing still softens the steps there. Try tilting the part in your "
                   "CAD so the curved surface faces up more.")
     notes = []
+    if field.passes > 1 and curved_area >= 1.0:
+        notes.append("The middle of the top is printed last, in its own set of curved layers: while the "
+                     "rest is printed the print head's fan ducts would touch it, so it waits until the "
+                     "rest is done.")
     if not field.report.get("feasible", True):
         notes.append("This part is thin compared with how much its top curves, so a few layers will be "
                      "slightly thicker or thinner than ideal.")
@@ -378,7 +384,8 @@ def analyze(job: Job, options: Options | None = None, progress: Progress = _noop
         "top_relief_mm": round(float(np.nanmax(hf.z) - np.nanmin(hf.z)), 1) if valid.any() else 0.0,
         "max_slope_deg": round(float(np.nanmax(slope)), 0) if valid.any() else 0.0,
         "rotation_deg": angle, "rotation_scores": rotation_scores,
-        "layers_bent": int(field.report.get("band_layers", 0)),
+        "layers_bent": int(field.report.get("layers_total", field.report.get("band_layers", 0))),
+        "curved_passes": field.passes,
         "size_mm": [round(float(s), 1) for s in size],
     }
     job.meta.update({"options": asdict(options), "rotation_deg": angle, "analysis": summary,
@@ -421,7 +428,7 @@ def fall_line(field) -> tuple[float | None, float]:
     """The curved top's main fall-line direction (deg, mod 180) and how much of the slope runs
     that way (1: one direction, like a ramp; ~0: every way, like a dome). Weighted by slope; tops
     flatter than 3 deg don't count."""
-    T = field.target
+    T = field.top
     gy, gx = np.gradient(T.z, T.grid.res)
     slope = np.hypot(gx, gy)
     w = np.where(np.isfinite(slope) & (slope > math.tan(math.radians(3.0))), slope, 0.0)
@@ -437,16 +444,29 @@ def top_shell_layers(field, skin_mm: float, layer_h: float) -> int:
     curved layers are thinnest. Bent layers keep their count but not their thickness: where the
     top is low (the ramp's low end), layers can be squeezed to a fifth of their slicer height,
     and five top layers there made a 0.2 mm skin with the infill showing through (first ramp
-    print). At least the vendor profile's count; at most MAX_TOP_SHELL_LAYERS."""
+    print). Counted down from the top in every column: through a later pass's layers first
+    (near its edge they are few and thin, so the skin there reaches into the pass below), then
+    the first pass's. At least the vendor profile's count; at most MAX_TOP_SHELL_LAYERS."""
     from .integrations.bambu_studio import vendor_top_shell_layers
 
-    T = field.target.z[np.isfinite(field.target.z)]
+    ok = np.isfinite(field.target.z)
     base = vendor_top_shell_layers()
-    if T.size == 0 or field.z_top_slicer <= field.z_base:
+    if not ok.any() or field.z_top_slicer <= field.z_base:
         return base
-    j_min = float(np.clip((T.min() - field.z_base) / (field.z_top_slicer - field.z_base), 0.02, 1.0))
-    need = int(math.ceil(skin_mm / (layer_h * j_min) - 1e-6))
-    return int(min(MAX_TOP_SHELL_LAYERS, max(base, need)))
+    T = field.target.z[ok]
+    j1 = np.clip((T - field.z_base) / (field.z_top_slicer - field.z_base), 0.02, 1.0)
+    need = np.zeros(T.shape)
+    left = np.full(T.shape, float(skin_mm))  # skin still to find below what is counted
+    for th, b in reversed(field.stages):
+        th, b = np.nan_to_num(np.asarray(th, float)[ok]), np.nan_to_num(np.asarray(b, float)[ok])
+        on = (b > 1e-9) & (left > 0)
+        j = np.where(on, th / np.where(on, b, 1.0), 1.0)
+        enough = on & (th >= left)
+        need = np.where(enough, need + np.ceil(left / (layer_h * np.maximum(j, 0.02)) - 1e-6), need)
+        need = np.where(on & ~enough, need + np.ceil(b / layer_h - 1e-6), need)
+        left = np.where(enough, 0.0, np.where(on, left - th, left))
+    need = need + np.where(left > 0, np.ceil(left / (layer_h * j1) - 1e-6), 0.0)
+    return int(min(MAX_TOP_SHELL_LAYERS, max(base, int(need.max()))))
 def prepare(job: Job, progress: Progress = _noop) -> Path:
     if job.meta.get("status") not in ("analyzed", "prepared", "done", "failed") or not (job.dir / "field.npz").exists():
         raise EngineError("Analyse the model first.")
@@ -454,7 +474,9 @@ def prepare(job: Job, progress: Progress = _noop) -> Path:
     field = job.field()
     progress("plan", 0.2, "Planning curved layers")
     mesh = job.placed_mesh()
-    refined = refine_mesh(mesh, d["mesh_refine_max_edge_mm"], z_range=(field.z_base, np.inf))
+    # short edges where a later pass ends, so the warped mesh doesn't cut its corners
+    fine = (field.needs_detail, d.get("mesh_refine_detail_edge_mm", 0.25)) if field.passes > 1 else None
+    refined = refine_mesh(mesh, d["mesh_refine_max_edge_mm"], z_range=(field.z_base, np.inf), fine=fine)
     progress("plan", 0.6, "Squashing the curved top flat for the slicer")
     warped = warp_mesh(refined, field)
     warped.name = f"{job.name} (anyplanar)"
@@ -653,7 +675,9 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
                                      speed=options.iron_speed_mm_s, press=options.iron_press_mm,
                                      layer_h=d["nominal_layer_height_mm"], filament_d=fil["diameter_mm"],
                                      retract=_retraction(text, fil.get("retraction_mm")))
-        lines, smooth = ironing.smooth_ironing(lines, tip_r, surface=lambda x, y: field.T_at(x, y), cfg=cfg)
+        # the last run also irons the whole of a later pass, its stepped rim included
+        lines, smooth = ironing.smooth_ironing(lines, tip_r, surface=lambda x, y: field.top_at(x, y), cfg=cfg,
+                                               last_area=field.later_passes_area())
         ironing_moves = smooth["moves"]
     elif ironing_moves:  # grip, or a file the user sliced with ironing on
         progress("finish", 0.6, "Ironing the curved top")

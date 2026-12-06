@@ -114,8 +114,8 @@ def fall_line_alignment(field, moves) -> str:
     x = np.array([0.5 * (mv.x0 + mv.x1) for mv in m])
     y = np.array([0.5 * (mv.y0 + mv.y1) for mv in m])
     h = 0.25
-    gx = (f.T_at(x + h, y) - f.T_at(x - h, y)) / (2 * h)
-    gy = (f.T_at(x, y + h) - f.T_at(x, y - h)) / (2 * h)
+    gx = (f.top_at(x + h, y) - f.top_at(x - h, y)) / (2 * h)
+    gy = (f.top_at(x, y + h) - f.top_at(x, y - h)) / (2 * h)
     sloped = np.hypot(gx, gy) > np.tan(np.radians(5))
     if not sloped.any():
         return "the top is flat"
@@ -207,6 +207,18 @@ def check_flat(app, job, fil: dict, work: Path) -> int:
     return fails
 
 
+def pass_order(job, moves) -> tuple[int, int, bool]:
+    """With more than one set of curved layers, the middle's own (above the first set's top in
+    slicer space) must come after everything else: only then is the rest finished when the head
+    gets there. Returns (printing moves of the first set, of the later sets, all later ones after)."""
+    z1 = job.field().z_top_slicer + 1e-6
+    printed = [(k, mv) for k, mv in enumerate(moves) if mv.e > 0 and mv.xy_length > 0 and mv.layer >= 1
+               and mv.feature != "Ironing"]
+    first = [k for k, mv in printed if mv.layer_z <= z1]
+    later = [k for k, mv in printed if mv.layer_z > z1]
+    return len(first), len(later), bool(first and later and min(later) > max(first))
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
@@ -241,7 +253,8 @@ def main(argv: list[str]) -> int:
         opts.update(plate_type=plate, ironing=iron, align_top_lines=align, filament=fid)
         engine.analyze(job, engine.Options.from_dict(opts))
         print(f"reach: {job.meta['analysis']['smooth_percent']}% of the curved top smooth "
-              f"({job.meta['analysis']['verdict']}), turned {job.meta['analysis']['rotation_deg']:.0f} deg")
+              f"({job.meta['analysis']['verdict']}), turned {job.meta['analysis']['rotation_deg']:.0f} deg, "
+              f"{job.meta['analysis'].get('curved_passes', 1)} set(s) of curved layers")
         if flat:
             failed += check_flat(app, job, fil, work)
             continue
@@ -321,6 +334,14 @@ def main(argv: list[str]) -> int:
         if top_rate > 1.1 * cap:  # Bambu Studio caps before its flow ratio; rounding of E
             failed += 1
             print("FAILED: some moves push plastic faster than the filament can melt")
+        passes = job.meta["analysis"].get("curved_passes", 1)
+        if passes > 1:
+            n_first, n_later, last = pass_order(job, moves)
+            print(f"curved passes: {passes}; {n_later} printing moves in the later passes, "
+                  f"{'all after' if last else 'NOT all after'} the {n_first} of the first")
+            if not last:
+                failed += 1
+                print("FAILED: the middle's own curved layers should be printed after everything else")
         prep = job.meta["prepared"]
         top_log = job.dir / "top_lines.txt"
         print(f"top shell layers: {prep.get('top_shell_layers')}; fall line {prep.get('fall_line')}; "

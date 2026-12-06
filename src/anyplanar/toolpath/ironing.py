@@ -236,6 +236,22 @@ def _area_mask(moves: list[Move], res: float, close_r: float):
     return mask | raster, x0, y0
 
 
+def _add_area(mask, x0: float, y0: float, res: float, area):
+    """``mask`` (cells of ``res`` from ``(x0, y0)``) grown to take in ``area = (in_area(x, y),
+    (x0, y0, x1, y1))`` as well, on the same cell grid."""
+    fn, (bx0, by0, bx1, by1) = area
+    ny, nx = mask.shape
+    cx = max(0, int(math.ceil((x0 - (bx0 - 2 * res)) / res)))
+    cy = max(0, int(math.ceil((y0 - (by0 - 2 * res)) / res)))
+    ox, oy = x0 - cx * res, y0 - cy * res
+    NX = max(cx + nx, int(math.ceil((bx1 + 2 * res - ox) / res)) + 1)
+    NY = max(cy + ny, int(math.ceil((by1 + 2 * res - oy) / res)) + 1)
+    out = np.zeros((NY, NX), bool)
+    out[cy:cy + ny, cx:cx + nx] = mask
+    X, Y = np.meshgrid(ox + (np.arange(NX) + 0.5) * res, oy + (np.arange(NY) + 0.5) * res)
+    return out | np.asarray(fn(X, Y), bool), ox, oy
+
+
 def _directions(mask, x0, y0, res, surface, nbins: int = 8, flat_slope: float = 0.05):
     """Fall-line direction class per mask cell, and the line angle (radians) of each class."""
     cres = 0.5  # the layer field is smooth; sample its slope coarsely
@@ -529,12 +545,16 @@ def _inside_all(mask, x0, y0, res, p, q) -> bool:
 
 
 def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSettings | None = None,
-                   res: float = 0.1) -> tuple[list[Line], dict]:
+                   res: float = 0.1, last_area=None) -> tuple[list[Line], dict]:
     """Replace each run of the slicer's ironing with lines along the fall line over the same area.
 
     ``surface(x, y)`` is the curved top the layers follow (for the slope direction). Each run's
     replacement starts where the slicer's started and ends where it ended, so the program around
-    it (retraction, wipe, the next layer) carries on as the slicer wrote it."""
+    it (retraction, wipe, the next layer) carries on as the slicer wrote it.
+
+    ``last_area = (in_area(x, y), (x0, y0, x1, y1))``: more top for the program's last run to
+    iron as well (the whole of a later pass of curved layers: the slicer irons only its top
+    layer, not the rim where its layers step down to meet the top around it)."""
     cfg = cfg or SmoothSettings()
     runs = ironing_runs(lines)
     info = {"runs": len(runs), "moves": 0, "length_mm": 0.0, "time_s": 0.0, "slicer_time_s": 0.0, "directions": 0}
@@ -543,6 +563,9 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
     allm = [lines[i].move for a, b in runs for i in range(a, b + 1) if _prints(lines[i].move)]
     xs = [v for m in allm for v in (m.x0, m.x1)]
     ys = [v for m in allm for v in (m.y0, m.y1)]
+    if last_area is not None:
+        xs += [last_area[1][0], last_area[1][2]]
+        ys += [last_area[1][1], last_area[1][3]]
     hts = _Heights(min(xs), min(ys), max(xs), max(ys), tip_radius, res)
     area = math.pi * (0.5 * cfg.filament_d) ** 2
     e_per_mm = cfg.flow * cfg.layer_h * cfg.spacing / area
@@ -598,6 +621,8 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
             info["time_s"] += d / cfg.travel_speed + 2 * (zt - min(p[2], q[2])) / 10.0
 
         mask, mx0, my0 = _area_mask(slicer, 0.05, 0.15)
+        if last_area is not None and (a, b) == runs[-1]:
+            mask, mx0, my0 = _add_area(mask, mx0, my0, 0.05, last_area)
         first = lines[a].move
         pos = (first.x0, first.y0, first.z0)
 

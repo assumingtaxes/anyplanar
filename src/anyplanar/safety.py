@@ -131,24 +131,32 @@ def check_program(lines: list[Line], head: ToolheadModel, expected_max_z: float,
     ext: dict[int, list] = {}
     mod: dict[int, list] = {}
     mod_prints: dict[int, list] = {}  # per bent move: does it extrude?
+    mod_there: dict[int, list] = {}  # per bent move: does it start where a checked bent move ended?
     any_mod = False
+    last_end, last_checked = None, False
     for ln in lines:
         m = ln.move
         if m is None:
             continue
         if m.layer not in ext:
             order.append(m.layer)
-            ext[m.layer], mod[m.layer], mod_prints[m.layer] = [], [], []
+            ext[m.layer], mod[m.layer], mod_prints[m.layer], mod_there[m.layer] = [], [], [], []
         row = (m.x0, m.y0, m.z0, m.x1, m.y1, m.z1)
         # ironing adds no material to speak of (a tenth of a layer) and, on a slope, rides on
         # the uphill edge of its flat tip: its height isn't the printed height under it
         if m.e > 0 and m.xy_length > 0 and m.feature not in IRONING_FEATURES:
             ext[m.layer].append(row)
         # bent = changed by anyplanar; a slicer arc that is only cut into pieces isn't
-        if ln.modified and not ln.arc and (m.xy_length > 0 or m.z0 != m.z1):
+        checked = ln.modified and not ln.arc and (m.xy_length > 0 or m.z0 != m.z1)
+        if checked:
             mod[m.layer].append(row)
             mod_prints[m.layer].append(m.e > 0)
+            mod_there[m.layer].append(last_checked and last_end is not None
+                                      and abs(last_end[0] - m.x0) < 1e-6 and abs(last_end[1] - m.y0) < 1e-6
+                                      and abs(last_end[2] - m.z0) < 1e-6)
             any_mod = True
+        if m.xy_length > 0 or m.z0 != m.z1:
+            last_end, last_checked = (m.x1, m.y1, m.z1), checked
     if not any_mod:
         return r
     allpts = np.array([row for L in order for row in ext[L] + mod[L]], float)
@@ -181,7 +189,11 @@ def check_program(lines: list[Line], head: ToolheadModel, expected_max_z: float,
                 flag("A bent printing move goes outside the build plate.")
             if pz.min() < 0.1:
                 flag("A bent move goes below the first layer.")
-            below = H[iy, ix] - tip_tol - pz  # tip vs earlier layers
+            # tip vs earlier layers, where the tip goes: not where a move starts if the bent move
+            # before it ended there (checked then; the layer it finished counts as fresh there, and
+            # a layer change lifting off from it doesn't make it earlier material)
+            start = np.r_[True, own[1:] != own[:-1]] & np.array(mod_there[L], bool)[own]
+            below = np.where(start, -np.inf, H[iy, ix] - tip_tol - pz)
             bad = below > 0
             if bad.any():
                 r.collision_points += int(bad.sum())

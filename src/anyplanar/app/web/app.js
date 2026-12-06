@@ -276,7 +276,7 @@ function renderReview() {
             <label class="switch"><input type="checkbox" data-opt="supports" ${o.supports ? 'checked' : ''} aria-label="Supports"><i></i></label>
           </div>
           <div class="opt">
-            <div class="opt-text"><b>Top skin</b><small>Solid top at least this thick, even where curved layers are thin.</small></div>
+            <div class="opt-text"><b>Top skin</b><small>How deep the top is solid, in even layers along the surface. Thinner is softer.</small></div>
             ${slider('top_skin_mm', o.top_skin_mm, 0.4, 3, 0.1, ' mm', 'Top skin')}
           </div>
           <div class="opt">

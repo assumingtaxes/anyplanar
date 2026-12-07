@@ -109,7 +109,7 @@ def test_each_filament_keeps_its_own_ironing_and_infill(server):
     _, j = call(server, f"/api/jobs/{a['id']}/options", "POST", {"filament": "generic_tpu"})
     o = j["options"]
     assert o["filament"] == "generic_tpu" and o["ironing"] == "off"
-    assert o["iron_speed_mm_s"] == 15 and o["iron_press_mm"] == 0.02
+    assert o["iron_speed_mm_s"] == 15 and o["iron_press_mm"] == 0.02 and o["iron_cool_min"] == 8
     _, j = call(server, f"/api/jobs/{a['id']}/options", "POST", {"ironing": "smooth", "infill_percent": 10})
     # back to PLA: the PLA tweaks; and to TPU again: the TPU ones
     _, j = call(server, f"/api/jobs/{a['id']}/options", "POST", {"filament": "bambu_pla_basic"})
@@ -121,6 +121,19 @@ def test_each_filament_keeps_its_own_ironing_and_infill(server):
     # an unknown filament (an old settings file, a typo) falls back to PLA
     _, j = call(server, f"/api/jobs/{a['id']}/options", "POST", {"filament": "nylon"})
     assert j["options"]["filament"] == "bambu_pla_basic"
+
+
+def test_switching_to_a_filament_saved_before_a_setting_existed(monkeypatch):
+    # TPU's settings saved by 0.1.10 have no cooling wait: the TPU's own starting value fills it
+    from anyplanar import engine
+    from anyplanar.app import server as srv
+
+    old = {"ironing": "smooth", "iron_spacing_mm": 0.1, "iron_flow_percent": 10.0, "iron_speed_mm_s": 15.0,
+           "iron_press_mm": 0.02, "infill_percent": 10}
+    monkeypatch.setattr(srv, "load_settings", lambda: {"by_filament": {"bambu_tpu_95a_hf": old}})
+    pla = engine.asdict(engine.Options(iron_cool_min=0.0))
+    o = engine.Options.from_dict(srv.with_filament(pla, {"filament": "bambu_tpu_95a_hf"}))
+    assert o.iron_cool_min == 8 and o.iron_spacing_mm == 0.1 and o.infill_percent == 10
 
 
 def test_rejects_unknown_files(server):

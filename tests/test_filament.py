@@ -62,6 +62,20 @@ def test_options_keep_a_known_filament():
     assert d["iron_speed_mm_s"] < engine.Options.iron_speed_mm_s and d["iron_press_mm"] < engine.Options.iron_press_mm
 
 
+def test_tpu_waits_before_ironing_also_with_settings_saved_before_the_wait():
+    # TPU ironed within 6 to 7 min of its top layer came out rough (TPU Dome, 0.1.10)
+    for fid in ("generic_tpu", "bambu_tpu_95a_hf", "bambu_tpu_90a"):
+        assert engine.filament_option_defaults(fid)["iron_cool_min"] == 8
+    assert engine.filament_option_defaults("bambu_pla_basic")["iron_cool_min"] == 0
+    # settings saved by 0.1.10 (no iron_cool_min): the filament's starting value, not PLA's
+    saved = {"filament": "bambu_tpu_95a_hf", "ironing": "smooth", "iron_speed_mm_s": 15.0, "iron_press_mm": 0.02}
+    assert engine.Options.from_dict(saved).iron_cool_min == 8
+    assert engine.Options.from_dict({**saved, "filament": "bambu_pla_basic"}).iron_cool_min == 0
+    o = engine.Options.from_dict({**saved, "iron_cool_min": 0})  # turned off: stays off
+    assert o.iron_cool_min == 0 and o.iron_speed_mm_s == 15
+    assert engine.Options.from_dict({**saved, "iron_cool_min": 99}).iron_cool_min == 20
+
+
 @pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
 def test_tpu_ramp_never_melts_faster_than_tpu_can(tmp_path, monkeypatch):
     # The ramp's high end has layers 1.4 x as thick as the slicer planned: at the slicer's speed

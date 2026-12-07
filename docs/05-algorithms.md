@@ -315,6 +315,26 @@ in reach instead of about 35 %. The wave, the ramp (turned), the rim and slope_s
    turns. On the TPU Dome (15 mm/s, lines 0.12 mm apart) the two runs iron 26.8 m of line in about 30
    min, and glide and hop for about 7 min more: about 37 min, against about 24 in 0.1.9. Wider line
    spacing cuts it in proportion.
+
+   *Cooling first* (0.1.11). The slicer irons a top right after printing it, and TPU is still soft
+   then. On the TPU Dome (0.1.10) each run swept round the dome from where it started, at the back:
+   the middle's anticlockwise, the outer part's clockwise. What each went over in its first 6 to 7
+   minutes came out rough (crumpled, streaked), and the rest smooth: the left half of the middle and
+   the back right quarter of the outer part. The rough spots had been printed 2 to 7 minutes before
+   they were ironed, the smooth ones longer before. So each run can first wait
+   (`SmoothSettings.cool_s`; *Cool first* in the app: the TPUs start at 8 min, PLA at 0):
+   - From the run's start the nozzle retracts, rises 1 mm above everything printed so far and
+     moves 10 mm beside its footprint, on the side nearest the start, so an ooze drips onto the
+     plate. The footprint is the part's layers, not the purge line before them.
+   - The fans go to full (`M106 P1`, `P2`; TPU 95A HF runs its auxiliary fan at 70 %).
+   - The nozzle cools by 60 °C (`M104`), so TPU at 230 °C doesn't ooze, and heats up again for the
+     last minute (`M109` at the end). Bambu's wait is `M400 S60`, once a minute; Bambu's own G-code
+     waits with `M400 S`, never with `G4`.
+   - Then the fans go back as they were, and the nozzle goes back to the start, down, and
+     unretracts.
+
+   On the stand-in Dome every spot is then ironed at least 9 minutes after it was printed (2 at the
+   least before). The cost is 8 minutes a run: 16 on the Dome, 8 on the ramp and the wave.
 5. **Travel**: v0 relies on the slicer's z-hop (in slicer space, unwarped to real space) — adequate for the
    test parts; M3 replaces it with `Z_safe` from §2.2 along the travel path (+ clearance margin).
 

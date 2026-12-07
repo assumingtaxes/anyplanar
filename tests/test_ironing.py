@@ -420,6 +420,51 @@ def test_smooth_ironing_keeps_bambus_ironing_brackets_around_its_own_paths(shape
     assert seen and seen[0] is True and state is False
 
 
+def _cooling_program(temp=True):
+    """A top and the slicer's ironing over it, after a start that sets the nozzle and fans as
+    Bambu Studio does and purges a line along the front edge (no layer yet: not the part)."""
+    start = [G.Line("M109 S230")] if temp else []
+    start += [G.Line("", G.Move(18, 1, 0.3, 240, 1, 0.3, e=12.0, f=1800)),
+              G.Line("M106 S255"), G.Line("M106 P2 S178")]
+    return start + _top(0.3) + _bracketed(_slicer_ironing(0.3)) + [G.Line("; CHANGE_LAYER")]
+
+
+def test_each_run_can_wait_beside_the_part_to_cool_first():
+    # TPU ironed within 6 to 7 min of its top layer came out rough, the rest smooth (TPU Dome, 0.1.10)
+    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=15, press=0.02, cool_s=480)
+    surface = lambda x, y: _surface(x, 0.3)  # noqa: E731
+    out, info = smooth_ironing(_cooling_program(), R, surface=surface, cfg=cfg)
+    plain, info0 = smooth_ironing(_cooling_program(), R, surface=surface, cfg=replace(cfg, cool_s=0))
+    assert not any(ln.raw.startswith("M400") for ln in plain) and info0["cool_s"] == 0
+    a = next(i for i, ln in enumerate(out) if ln.raw == "M400")
+    b = max(i for i, ln in enumerate(out) if ln.raw.startswith("M106"))
+    # fans on full, the nozzle 60 °C cooler until the last minute, then as they were
+    assert [ln.raw for ln in out[a:b + 1]] == (
+        ["M400", "M104 S170", "M106 P1 S255", "M106 P2 S255"] + ["M400 S60"] * 7
+        + ["M104 S230", "M400 S60", "M109 S230", "M106 P1 S255", "M106 P2 S178"])
+    # up off the top, retracted, over to beside the top (not the purge line), and back
+    assert out[a - 1].raw.startswith("; anyplanar: cooling 8 min before ironing")
+    there = [ln.move for ln in out[:a] if ln.move is not None][-3:]
+    back = [ln.move for ln in out[b + 1:] if ln.move is not None][:3]
+    assert there[0].e == -cfg.retract and back[2].e == cfg.retract
+    start = (there[0].x0, there[0].y0, there[0].z0)
+    assert start == pytest.approx((101.0, 101.0, _surface(101.0, 0.3)))
+    park = (there[2].x1, there[2].y1, there[2].z1)
+    assert park == pytest.approx((90.0, 101.0, 8.0 + 1.0))  # 10 mm left of the top, 1 above it
+    assert there[1].z1 == back[0].z1 == park[2] and (back[2].x1, back[2].y1, back[2].z1) == pytest.approx(start)
+    moves = there + back
+    assert all(math.dist((p.x1, p.y1, p.z1), (q.x0, q.y0, q.z0)) < 1e-9 for p, q in zip(moves, moves[1:]))
+    assert info["cool_s"] == pytest.approx(480, abs=1)
+    # outside Bambu's ironing brackets, and the ironing itself as without the wait
+    assert not any(ln.raw.startswith("M1031 S1") for ln in out[:b + 4])
+    ironed = [(m.x0, m.y0, m.z0, m.x1, m.y1, m.z1, m.e) for m in _ironing(out) if m.e > 0 and m.xy_length > 0]
+    assert ironed == [(m.x0, m.y0, m.z0, m.x1, m.y1, m.z1, m.e) for m in _ironing(plain) if m.e > 0 and m.xy_length > 0]
+    # where the program set no temperature, the nozzle stays as it is
+    out, _ = smooth_ironing(_cooling_program(temp=False), R, surface=surface, cfg=cfg)
+    raws = [ln.raw for ln in out if ln.move is None]
+    assert raws.count("M400 S60") == 8 and not any(r.startswith(("M104", "M109")) for r in raws)
+
+
 def _ramp(tmp_path, monkeypatch, **opts):
     monkeypatch.setenv("ANYPLANAR_HOME", str(tmp_path / "home"))
     job = engine.Job.create(Path("data/models/ramp.3mf"))

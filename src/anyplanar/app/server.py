@@ -75,7 +75,8 @@ def with_filament(current: dict, change: dict) -> dict:
     new = change.get("filament")
     if not new or new == current.get("filament", engine.Options.filament):
         return {**current, **change}
-    kept = load_settings().get("by_filament", {}).get(new) or engine.filament_option_defaults(new)
+    # (its starting values for any setting not saved with it: added since, like iron_cool_min)
+    kept = {**engine.filament_option_defaults(new), **(load_settings().get("by_filament", {}).get(new) or {})}
     return {**current, **{k: v for k, v in kept.items() if k in engine.FILAMENT_OPTION_KEYS}, **change}
 
 

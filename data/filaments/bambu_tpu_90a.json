@@ -36,7 +36,8 @@
     "iron_flow_percent": 10.0,
     "iron_speed_mm_s": 15.0,
     "iron_press_mm": 0.02,
-    "_why": "starting points, not yet printed: TPU gives under the nozzle's flat and springs back, so it is pressed less (0.02 mm, not PLA's 0.05) and ironed slower (15 mm/s, not 20) to soften the surface instead of dragging it"
+    "iron_cool_min": 8.0,
+    "_why": "starting points: TPU gives under the nozzle's flat and springs back, so it is pressed less (0.02 mm, not PLA's 0.05) and ironed slower (15 mm/s, not 20) to soften the surface instead of dragging it. It is also still soft just after it is printed: on the TPU 95A HF Dome (0.1.10) what each ironing run went over in its first 6 to 7 minutes came out rough, the rest smooth, so each run waits 8 minutes first, parked beside the part"
   },
   "slicer_overrides": {
     "sparse_infill_pattern": "gyroid",

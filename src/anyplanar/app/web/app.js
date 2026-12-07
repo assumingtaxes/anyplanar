@@ -299,6 +299,10 @@ function renderReview() {
           <div class="opt">
             <div class="opt-text"><b>Press</b><small>How far the nozzle edge presses into the top on slopes.</small></div>
             ${slider('iron_press_mm', o.iron_press_mm, 0, 0.15, 0.01, ' mm', 'Press')}
+          </div>
+          <div class="opt">
+            <div class="opt-text"><b>Cool first</b><small>Waits beside the part before ironing, so the fresh top firms up. TPU ironed warm comes out rough.</small></div>
+            ${slider('iron_cool_min', o.iron_cool_min, 0, 20, 1, ' min', 'Cool first')}
           </div>` : ''}
           <div class="opt-note">New models start with the settings you used last. <button type="button" class="link" data-action="reset-options">Reset to defaults</button></div>
         </div>

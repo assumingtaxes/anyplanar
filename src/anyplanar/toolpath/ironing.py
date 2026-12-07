@@ -47,11 +47,18 @@ to one direction instead (the slicer's), blending smoothly into the fall line as
 A later pass of curved layers (the Dome's middle, printed last) is ironed by the last run, which
 also goes over a band of the top around it; its plastic fades out across the band while the
 earlier run's fades in, so the two blend instead of meeting at an edge.
+
+The slicer irons a top right after printing it. TPU is still soft then: on the TPU Dome (0.1.10)
+each run swept round the dome, and what it ironed in its first 6 to 7 minutes came out rough,
+crumpled and streaked, the rest smooth (half of the middle, a quarter of the outer part). So
+before each run Smooth can wait, parked beside the part with the fans on full and the nozzle a
+little cooler so it doesn't ooze (:attr:`SmoothSettings.cool_s`; the TPU filaments start at 8 min).
 """
 
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -207,6 +214,56 @@ class SmoothSettings:
     piece: float = 0.25  # longest straight piece along a line (the top curves under it)
     z_speed: float = 20.0  # the printer's fastest Z (mm/s): gliding up a slope is no faster
     glide: float = 0.1  # how high the nozzle glides over the top back up to the next line
+    cool_s: float = 0.0  # wait before each run, parked beside the part, so the top firms up
+
+
+# the wait before a run (cool_s): where the nozzle waits and how
+PARK_SIDE = 10.0  # mm beside the footprint of what is printed, so an ooze drips onto the plate
+PARK_LIFT = 1.0  # mm above everything printed (2.5 x the slicer's hop; the safety check allows 2)
+STANDBY_DROP = 60.0  # °C cooler while waiting: TPU at 230 °C oozes, at 170 °C it doesn't
+REHEAT_S = 60  # s before the end of the wait the nozzle heats back up (the P1S needs ~20)
+WAIT_STEP_S = 60  # one Bambu wait (M400 S<s>, as in Bambu's own G-code) per minute at most
+_WORD = re.compile(r"([A-Z])\s*([-+]?\d*\.?\d+)")
+
+
+class _Printed:
+    """What the program written so far has printed and set: the footprint and the top of the
+    part's printing moves (its layers, not the purge line before them), the nozzle temperature
+    and the fans (Bambu: M106 P1 part cooling, P2 the auxiliary fan; S 0 to 255)."""
+
+    def __init__(self):
+        self.n = 0
+        self.box: list[float] | None = None  # x0, y0, x1, y1 of the part's layers
+        self.any_box: list[float] | None = None  # of any printing move (G-code without layers)
+        self.top = -math.inf
+        self.temp: float | None = None
+        self.fans: dict[int, float] = {}
+
+    def read(self, out: list[Line]) -> "_Printed":
+        for ln in out[self.n:]:
+            m = ln.move
+            if m is None:
+                code = ln.raw.split(";", 1)[0].strip().upper()
+                if not code.startswith(("M104", "M109", "M106", "M107")):
+                    continue
+                head = code.split()[0]
+                w = {k: float(v) for k, v in _WORD.findall(code[len(head):])}
+                if head in ("M104", "M109") and "S" in w and "T" not in w:
+                    self.temp = w["S"]
+                elif head == "M106":
+                    self.fans[int(w.get("P", 1))] = w.get("S", 255.0)
+                elif head == "M107":
+                    self.fans[int(w.get("P", 1))] = 0.0
+            elif _prints(m):
+                for name in ("box", "any_box") if m.layer >= 0 else ("any_box",):
+                    b = getattr(self, name)
+                    lo_x, hi_x = min(m.x0, m.x1), max(m.x0, m.x1)
+                    lo_y, hi_y = min(m.y0, m.y1), max(m.y0, m.y1)
+                    setattr(self, name, [lo_x, lo_y, hi_x, hi_y] if b is None else
+                            [min(b[0], lo_x), min(b[1], lo_y), max(b[2], hi_x), max(b[3], hi_y)])
+                self.top = max(self.top, m.z0, m.z1)
+        self.n = len(out)
+        return self
 
 
 def ironing_runs(lines: list[Line]) -> list[tuple[int, int]]:
@@ -752,7 +809,8 @@ def _inside_all(mask, x0, y0, res, p, q) -> bool:
 
 
 def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSettings | None = None,
-                   res: float = 0.1, last_area=None, blend=None) -> tuple[list[Line], dict]:
+                   res: float = 0.1, last_area=None, blend=None,
+                   plate: tuple[float, float] = (256.0, 256.0)) -> tuple[list[Line], dict]:
     """Replace each run of the slicer's ironing with lines along the fall line over the same area.
 
     ``surface(x, y)`` is the curved top the layers follow (for the slope direction). Each run's
@@ -766,12 +824,17 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
     ``blend = (in_area(x, y), weight(x, y), (x0, y0, x1, y1))`` does the same and blends the
     last run with the ones before it: the last run irons ``in_area`` with its plastic times
     ``weight`` (1 on the later pass, falling to 0 across a band around it), the runs before it
-    with theirs times ``1 - weight``, leaving out where it is 1."""
+    with theirs times ``1 - weight``, leaving out where it is 1.
+
+    With ``cfg.cool_s`` each run first waits that long beside the part (``plate``: the build
+    plate's size, which the nozzle stays on); ``info["cool_s"]`` counts the time, apart from
+    ``time_s``."""
     cfg = cfg or SmoothSettings()
     if blend is None and last_area is not None:
         blend = (last_area[0], lambda x, y: np.ones(np.shape(x)), last_area[1])
     runs = ironing_runs(lines)
-    info = {"runs": len(runs), "moves": 0, "length_mm": 0.0, "time_s": 0.0, "slicer_time_s": 0.0, "directions": 0}
+    info = {"runs": len(runs), "moves": 0, "length_mm": 0.0, "time_s": 0.0, "slicer_time_s": 0.0, "directions": 0,
+            "cool_s": 0.0}
     if not runs:
         return list(lines), info
     allm = [lines[i].move for a, b in runs for i in range(a, b + 1) if _prints(lines[i].move)]
@@ -787,6 +850,7 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
 
     out: list[Line] = []
     done = 0
+    printed = _Printed()
     # the slicer's ironing brackets (Bambu Studio: just before and after each ironing path) are
     # all dropped; Smooth writes its own around its paths
     markers = any(_is_marker(ln) for ln in lines)
@@ -872,6 +936,53 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
             share = None
         first = lines[a].move
         pos = (first.x0, first.y0, first.z0)
+
+        def cool(at):
+            """Wait ``cfg.cool_s`` beside the part, so the top printed just before this run firms
+            up, then come back to ``at``, where the run starts (the filament ready, as the slicer
+            left it). Up off the top, retracted; parked beside everything printed so far (so an
+            ooze drips onto the plate), on the side nearest the start; fans on full; the nozzle
+            60 °C cooler until the last minute; then the fans as they were and back down."""
+            bracket(False)
+            st = printed.read(out)
+            x0, y0, x1, y1 = st.box or st.any_box or (at[0], at[1], at[0], at[1])
+            zp = max(st.top, at[2]) + PARK_LIFT
+            cx, cy = min(max(at[0], x0), x1), min(max(at[1], y0), y1)
+            sides = [(x0 - PARK_SIDE, cy), (x1 + PARK_SIDE, cy), (cx, y0 - PARK_SIDE), (cx, y1 + PARK_SIDE)]
+            sides = [p for p in sides if 2.0 <= p[0] <= plate[0] - 2.0 and 2.0 <= p[1] <= plate[1] - 2.0]
+            park = min(sides, key=lambda p: math.dist(p, at[:2])) if sides else at[:2]
+            up, there = (at[0], at[1], zp), (park[0], park[1], zp)
+            move(at, at, e=-cfg.retract, f=1800.0)
+            move(at, up, f=f_travel)
+            move(up, there, f=f_travel)
+            wait = int(round(cfg.cool_s))
+            temp = st.temp if st.temp is not None and st.temp >= 150.0 else None
+            reheat = REHEAT_S if temp is not None and wait >= 2 * REHEAT_S else 0
+            fans = {p: st.fans.get(p, 0.0) for p in (1, 2)}
+            out.append(Line(f"; anyplanar: cooling {wait / 60:.0f} min before ironing, so the top firms up"))
+            out.append(Line("M400"))
+            if reheat:
+                out.append(Line(f"M104 S{temp - STANDBY_DROP:.0f}"))
+            out.extend(Line(f"M106 P{p} S255") for p in fans)
+
+            def pause(s):
+                while s > 0:
+                    out.append(Line(f"M400 S{min(s, WAIT_STEP_S)}"))
+                    s -= WAIT_STEP_S
+
+            pause(wait - reheat)
+            if reheat:
+                out.append(Line(f"M104 S{temp:.0f}"))
+                pause(reheat)
+                out.append(Line(f"M109 S{temp:.0f}"))
+            out.extend(Line(f"M106 P{p} S{v:.0f}") for p, v in fans.items())
+            move(there, up, f=f_travel)
+            move(up, at, f=f_travel)
+            move(at, at, e=cfg.retract, f=1800.0)
+            info["cool_s"] += wait + 2 * (math.dist(at[:2], park) / cfg.travel_speed + (zp - at[2]) / cfg.z_speed)
+
+        if cfg.cool_s > 0:
+            cool(pos)
 
         def iron(px, py, scale=None, downhill=False):
             """Iron along one line of points; ``scale`` is the local line spacing / cfg.spacing.
@@ -1017,4 +1128,5 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
     info["length_mm"] = round(info["length_mm"], 1)
     info["time_s"] = round(info["time_s"], 1)
     info["slicer_time_s"] = round(info["slicer_time_s"], 1)
+    info["cool_s"] = round(info["cool_s"], 1)
     return out, info

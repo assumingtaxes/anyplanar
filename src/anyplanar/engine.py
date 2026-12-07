@@ -90,6 +90,9 @@ class Options:
     iron_flow_percent: float = 10.0
     iron_speed_mm_s: float = 20.0
     iron_press_mm: float = 0.05
+    # minutes to wait beside the part before each run of Smooth ironing, so the top printed just
+    # before it firms up (TPU ironed warm comes out rough; the TPU filaments start at 8)
+    iron_cool_min: float = 0.0
     # data/filaments/<id>.json: its Bambu Studio profile, melt-rate limit and starting values
     filament: str = "bambu_pla_basic"
 
@@ -104,6 +107,12 @@ class Options:
             o.ironing = "off"
         if o.filament not in filaments():
             o.filament = cls.filament
+        # a filament's own settings that weren't saved (by an older anyplanar): its starting values
+        missing = [k for k in FILAMENT_OPTION_KEYS if k not in d]
+        if missing:
+            start = filament_option_defaults(o.filament)
+            for k in missing:
+                setattr(o, k, start[k])
         for k, (lo, hi) in OPTION_RANGES.items():
             try:
                 setattr(o, k, float(min(hi, max(lo, float(getattr(o, k))))))
@@ -122,7 +131,7 @@ class Options:
 IRONING_MODES = ("off", "grip", "smooth")
 # allowed ranges of the number settings (the app's sliders use the same)
 OPTION_RANGES = {"top_skin_mm": (0.4, 3.0), "iron_spacing_mm": (0.05, 0.3), "iron_flow_percent": (0.0, 30.0),
-                 "iron_speed_mm_s": (5.0, 60.0), "iron_press_mm": (0.0, 0.15)}
+                 "iron_speed_mm_s": (5.0, 60.0), "iron_press_mm": (0.0, 0.15), "iron_cool_min": (0.0, 20.0)}
 
 
 def defaults() -> dict:
@@ -133,7 +142,7 @@ FILAMENT_ORDER = ("bambu_pla_basic", "generic_tpu", "bambu_tpu_95a_hf", "bambu_t
 # settings that belong to a filament as much as to the part: switching filament brings back the
 # ones last used with it (or its starting values), so PLA and TPU test series don't mix
 FILAMENT_OPTION_KEYS = ("ironing", "iron_spacing_mm", "iron_flow_percent", "iron_speed_mm_s", "iron_press_mm",
-                        "infill_percent")
+                        "iron_cool_min", "infill_percent")
 
 
 def filaments() -> dict[str, dict]:
@@ -691,11 +700,11 @@ def finish_text(job: Job, text: str, progress: Progress = _noop) -> tuple[str, d
                                      speed=options.iron_speed_mm_s, press=options.iron_press_mm,
                                      layer_h=d["nominal_layer_height_mm"], filament_d=fil["diameter_mm"],
                                      retract=_retraction(text, fil.get("retraction_mm")),
-                                     z_speed=d["speeds_mm_s"]["z_max"])
+                                     z_speed=d["speeds_mm_s"]["z_max"], cool_s=60.0 * options.iron_cool_min)
         # the last run also irons the whole of a later pass, its stepped rim included, and blends
         # into the run before it across a band around it
         lines, smooth = ironing.smooth_ironing(lines, tip_r, surface=lambda x, y: field.top_at(x, y), cfg=cfg,
-                                               blend=field.later_passes_blend())
+                                               blend=field.later_passes_blend(), plate=PLATE_SIZE)
         ironing_moves = smooth["moves"]
     elif ironing_moves:  # grip, or a file the user sliced with ironing on
         progress("finish", 0.6, "Ironing the curved top")
@@ -801,6 +810,9 @@ def finish(job: Job, sliced: str | Path, out_dir: Path | None = None, progress: 
         extra = round((sm["time_s"] - sm["slicer_time_s"]) / 60.0)
         if extra:
             t = f"{t} {'+' if extra > 0 else '−'} {abs(extra)} min ironing"
+        cool = round(sm.get("cool_s", 0.0) / 60.0)
+        if cool:
+            t = f"{t} + {cool} min cooling"
     report.update({"output": str(out), "print_time": t, "time": time.time()})
     job.meta.update({"status": "done", "result": report})
     job.meta.pop("error", None)

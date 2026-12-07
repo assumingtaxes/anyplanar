@@ -52,7 +52,8 @@ The slicer irons a top right after printing it. TPU is still soft then: on the T
 each run swept round the dome, and what it ironed in its first 6 to 7 minutes came out rough,
 crumpled and streaked, the rest smooth (half of the middle, a quarter of the outer part). So
 before each run Smooth can wait, parked beside the part with the fans on full and the nozzle a
-little cooler so it doesn't ooze (:attr:`SmoothSettings.cool_s`; the TPU filaments start at 8 min).
+little cooler so it doesn't ooze (:attr:`SmoothSettings.cool_s`; the TPU filaments start at 8 min),
+unless the run irons only a few square millimetres (:attr:`SmoothSettings.cool_area`).
 """
 
 from __future__ import annotations
@@ -215,6 +216,10 @@ class SmoothSettings:
     z_speed: float = 20.0  # the printer's fastest Z (mm/s): gliding up a slope is no faster
     glide: float = 0.1  # how high the nozzle glides over the top back up to the next line
     cool_s: float = 0.0  # wait before each run, parked beside the part, so the top firms up
+    # only before runs that iron at least this much (mm²): the rim sample's top is 22 runs of up
+    # to 76 mm² each (steps along its steep crown, 17 of them on one layer), which would wait
+    # for hours over a few square millimetres; the Dome's, the ramp's and the wave's are 890 and up
+    cool_area: float = 200.0
 
 
 # the wait before a run (cool_s): where the nozzle waits and how
@@ -826,9 +831,9 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
     ``weight`` (1 on the later pass, falling to 0 across a band around it), the runs before it
     with theirs times ``1 - weight``, leaving out where it is 1.
 
-    With ``cfg.cool_s`` each run first waits that long beside the part (``plate``: the build
-    plate's size, which the nozzle stays on); ``info["cool_s"]`` counts the time, apart from
-    ``time_s``."""
+    With ``cfg.cool_s`` each run that irons at least ``cfg.cool_area`` first waits that long
+    beside the part (``plate``: the build plate's size, which the nozzle stays on);
+    ``info["cool_s"]`` counts the time, apart from ``time_s``."""
     cfg = cfg or SmoothSettings()
     if blend is None and last_area is not None:
         blend = (last_area[0], lambda x, y: np.ones(np.shape(x)), last_area[1])
@@ -911,6 +916,7 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
             info["time_s"] += d / cfg.travel_speed + 2 * (zt - min(p[2], q[2])) / 10.0
 
         mask, mx0, my0 = _area_mask(slicer, 0.05, 0.15)
+        area = float(mask.sum()) * 0.05 ** 2  # mm² the slicer irons in this run
         own = None  # the slicer's own area of the last run (its plastic isn't blended away)
         if blend is not None and (a, b) == runs[-1]:
             own = (mask, mx0, my0)
@@ -981,8 +987,9 @@ def smooth_ironing(lines: list[Line], tip_radius: float, surface, cfg: SmoothSet
             move(at, at, e=cfg.retract, f=1800.0)
             info["cool_s"] += wait + 2 * (math.dist(at[:2], park) / cfg.travel_speed + (zp - at[2]) / cfg.z_speed)
 
-        if cfg.cool_s > 0:
+        if cfg.cool_s > 0 and area >= cfg.cool_area:
             cool(pos)
+            info["cooled_runs"] = info.get("cooled_runs", 0) + 1
 
         def iron(px, py, scale=None, downhill=False):
             """Iron along one line of points; ``scale`` is the local line spacing / cfg.spacing.

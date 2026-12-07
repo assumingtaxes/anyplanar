@@ -431,9 +431,10 @@ def _cooling_program(temp=True):
 
 def test_each_run_can_wait_beside_the_part_to_cool_first():
     # TPU ironed within 6 to 7 min of its top layer came out rough, the rest smooth (TPU Dome, 0.1.10)
-    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=15, press=0.02, cool_s=480)
+    cfg = SmoothSettings(spacing=0.12, flow=0.1, speed=15, press=0.02, cool_s=480, cool_area=50)
     surface = lambda x, y: _surface(x, 0.3)  # noqa: E731
     out, info = smooth_ironing(_cooling_program(), R, surface=surface, cfg=cfg)
+    assert info["cooled_runs"] == 1
     plain, info0 = smooth_ironing(_cooling_program(), R, surface=surface, cfg=replace(cfg, cool_s=0))
     assert not any(ln.raw.startswith("M400") for ln in plain) and info0["cool_s"] == 0
     a = next(i for i, ln in enumerate(out) if ln.raw == "M400")
@@ -463,6 +464,11 @@ def test_each_run_can_wait_beside_the_part_to_cool_first():
     out, _ = smooth_ironing(_cooling_program(temp=False), R, surface=surface, cfg=cfg)
     raws = [ln.raw for ln in out if ln.move is None]
     assert raws.count("M400 S60") == 8 and not any(r.startswith(("M104", "M109")) for r in raws)
+    # a run over a few square millimetres doesn't wait (the rim: 22 of them, up to 76 mm² each);
+    # this one irons 8 x 8 mm
+    out, info = smooth_ironing(_cooling_program(), R, surface=surface, cfg=replace(cfg, cool_area=200))
+    assert "cooled_runs" not in info and info["cool_s"] == 0
+    assert not any(ln.raw.startswith("M400") for ln in out)
 
 
 def _ramp(tmp_path, monkeypatch, **opts):

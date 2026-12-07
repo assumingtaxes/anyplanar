@@ -333,6 +333,11 @@ in reach instead of about 35 %. The wave, the ramp (turned), the rim and slope_s
    - Then the fans go back as they were, and the nozzle goes back to the start, down, and
      unretracts.
 
+   Only runs that iron at least 2 cm² wait (`SmoothSettings.cool_area`). The rim sample's top is 22
+   runs of up to 76 mm² each, steps along its steep crown (17 of them on one layer): waiting before
+   each would add three hours for a few square millimetres. The Dome's runs iron 890 and 1,700 mm²,
+   the ramp's 1,455, slope_steps' 1,816 and the wave's 3,526.
+
    On the stand-in Dome every spot is then ironed at least 9 minutes after it was printed (2 at the
    least before). The cost is 8 minutes a run: 16 on the Dome, 8 on the ramp and the wave.
 5. **Travel**: v0 relies on the slicer's z-hop (in slicer space, unwarped to real space) — adequate for the

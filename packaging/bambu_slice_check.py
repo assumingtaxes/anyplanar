@@ -227,7 +227,8 @@ def main(argv: list[str]) -> int:
         "data/models/wave.3mf+smooth", "data/models/dome.3mf+smooth", "data/models/ramp.3mf+grip",
         "data/models/ramp.3mf+smooth+align", "data/models/rim.3mf+smooth", "data/models/slope_steps.3mf+grip",
         "data/models/ramp.3mf+smooth+tpu", "data/models/dome.3mf+smooth+tpuhf", "data/models/wave.3mf+smooth+tpu90",
-        "data/models/ramp.3mf+flat", "data/models/slope_steps.3mf+flat+smooth+tpu"]
+        "data/models/ramp.3mf+flat", "data/models/slope_steps.3mf+flat+smooth+tpu",
+        "data/models/corrugated.3mf+smooth+tpuhf"]
     work = Path(os.environ.get("ANYPLANAR_CHECK_DIR") or tempfile.mkdtemp(prefix="anyplanar-bbs-"))
     os.environ["ANYPLANAR_HOME"] = str(work / "home")
     os.environ["ANYPLANAR_OUTPUT"] = str(work / "out")

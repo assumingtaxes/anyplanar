@@ -10,7 +10,8 @@ sys.path.insert(0, str(ROOT / "src"))
 from anyplanar import testmodels  # noqa: E402
 from anyplanar.io.threemf import save_3mf  # noqa: E402
 
-SIZES = {"dome": dict(n=64), "wave": dict(n=80), "rim": dict(n=120), "slope_steps": {}, "ramp": dict(angle_deg=14.0)}
+SIZES = {"dome": dict(n=64), "wave": dict(n=80), "rim": dict(n=120), "slope_steps": {}, "ramp": dict(angle_deg=14.0),
+         "corrugated": {}}
 
 out = ROOT / "data" / "models"
 out.mkdir(parents=True, exist_ok=True)

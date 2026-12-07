@@ -85,6 +85,20 @@ def test_analyze_options_and_manual_mode(server):
     assert code == 400 and "sliced" in err["error"]
 
 
+def test_the_corrugated_sample_is_all_in_reach_without_turning(server):
+    _, st = call(server, "/api/status")
+    assert "corrugated" in {s["id"] for s in st["samples"]}
+    code, job = call(server, "/api/samples/corrugated", "POST")
+    assert code == 200
+    task = wait(server, call(server, f"/api/jobs/{job['id']}/analyze", "POST", {"filament": "bambu_tpu_95a_hf"})[1])
+    assert task["state"] == "done", task
+    a = task["result"]["analysis"]
+    # 0.6 mm deep waves 5 mm apart are 20.7 deg at the steepest: under the 21.8 deg the analysis
+    # grid allows along X and Y, so they need no turning
+    assert a["smooth_percent"] == 100 and a["rotation_deg"] == 0
+    assert abs(a["top_relief_mm"] - 0.6) < 0.05 and a["max_slope_deg"] < 21.8
+
+
 def test_the_last_settings_carry_over_to_the_next_model(server):
     # a test series: tweak the ironing on one print, and the next model starts from the tweaks
     _, a = call(server, "/api/samples/ramp", "POST")

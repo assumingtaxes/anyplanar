@@ -12,7 +12,7 @@ the build plate, +X right, +Y to the rear, +Z up) unless stated.
 | `process/nonplanar_defaults.json` | anyplanar's own defaults: h 0.2, t ∈ [0.08, 0.28], grid resolutions, layer allowance, ZAA settings, speed caps, **slicer overrides for the warped slice** (arc fitting off, ironing off, ≥4 top shells, 2 walls, monotonic lines, Normal Lift) | this project | project licence |
 | `gcode/p1s_0.4_{start,end,layer_change,time_lapse}.gcode.tpl` | verbatim P1S G-code templates with a provenance header | Bambu Studio `resources/profiles/BBL/machine/*template*.json` via `scripts/extract_gcode_templates.py` | **AGPL-3.0** (Bambu Lab) |
 | `vendor/bambustudio/` | upstream machine/process/filament JSON for P1S 0.4 + their `inherits` chain; `flattened/{machine,process,filament}.json` ready for `--load-settings` | `scripts/fetch_vendor_profiles.py --ref master` (see `SOURCE.txt`) | **AGPL-3.0** (Bambu Lab) |
-| `models/*.3mf` | parametric test parts: `dome`, `wave`, `rim` (sunglass-like), `slope_steps` (2–30°), `ramp` (14°) | `scripts/make_test_models.py` (`src/anyplanar/testmodels.py`) | project licence |
+| `models/*.3mf` | parametric test parts: `dome`, `wave`, `rim` (sunglass-like), `slope_steps` (2–30°), `ramp` (14°), `corrugated` (5 mm waves) | `scripts/make_test_models.py` (`src/anyplanar/testmodels.py`) | project licence |
 | `references/sources.md` | categorised index of every paper, repo, profile and community source used | — | — |
 
 ## Regenerating

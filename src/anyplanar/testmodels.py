@@ -10,6 +10,7 @@ can measure surface error of any slicing strategy without CAD noise.
     rim         sunglass-like curved bar: an arc in plan, arched along its length and
                 half-round across its width (the motivating use case)
     ramp        plain wedge rising along +X (direction-dependent clearance probe)
+    corrugated  strip of small waves side by side, like corrugated sheet (fine texture)
 """
 
 from __future__ import annotations
@@ -119,4 +120,20 @@ def ramp(angle_deg: float = 10.0, length: float = 50.0, width: float = 30.0, bas
     return heightfield_solid(xy, top, max(4, int(length * n_per_mm)), max(4, int(width * n_per_mm)), "ramp")
 
 
-ALL = {"dome": dome, "wave": wave, "slope_steps": slope_steps, "rim": rim, "ramp": ramp}
+def corrugated(waves: int = 10, period: float = 5.0, depth: float = 0.6, width: float = 30.0,
+               base: float = 3.0, n_per_mm: float = 8.0) -> Mesh:
+    """``waves`` crests in a row along X, ``depth`` from trough to crest, a trough at each end.
+
+    The steepest flank is atan(pi * depth / period): 20.7 deg for 0.6 mm deep 5 mm waves, inside the
+    21.8 deg the analysis grid allows along X and Y (docs/05-algorithms.md, 2.3).
+    """
+    length = waves * period
+    def xy(u, v):
+        return u * length, (v - 0.5) * width
+    def top(x, y):
+        return base + 0.5 * depth * (1 - np.cos(2 * math.pi * x / period))
+    return heightfield_solid(xy, top, int(round(length * n_per_mm)), 8, "corrugated")
+
+
+ALL = {"dome": dome, "wave": wave, "slope_steps": slope_steps, "rim": rim, "ramp": ramp,
+       "corrugated": corrugated}

@@ -232,8 +232,9 @@ in reach instead of about 35 %. The wave, the ramp (turned), the rim and slope_s
    move within one layer), the area it covered (its lines on a 0.05 mm grid, gaps closed) is ironed
    again with anyplanar's own lines along the fall line, which comes from the layer field's target
    top. How the lines are laid depends on how much the fall lines over the area agree
-   (slope-weighted coherence of the doubled fall-line angle, 1 for a ramp or a roof):
-   - **≥ 0.9, the top slopes one way** (the ramp): cells are put into 8 direction classes (22.5°
+   (slope-weighted coherence of the doubled fall-line angle, 1 for a ramp, a roof or corrugated sheet):
+   - **≥ 0.9, the top slopes one way** (the ramp; the corrugated sample, whose lines then run
+     straight across its waves, down one side of each and up the next): cells are put into 8 direction classes (22.5°
      apart; a slope-weighted 3 × 3 majority keeps patches from splintering; flat cells join the main
      class) and each class is ironed with straight lines at its slope-weighted mean fall-line angle,
      back and forth, `spacing` apart, in 0.25 mm pieces.

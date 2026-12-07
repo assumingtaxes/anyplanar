@@ -94,6 +94,7 @@ const SAMPLE_ICON = {
   rim: '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="9" ry="6"/><ellipse cx="12" cy="12" rx="5" ry="2.8"/></svg>',
   ramp: '<svg viewBox="0 0 24 24"><path d="M3 19h18V8z"/></svg>',
   slope_steps: '<svg viewBox="0 0 24 24"><path d="M2 19h6v-2z"/><path d="M9 19h6v-5z"/><path d="M16 19h6v-9z"/></svg>',
+  corrugated: '<svg viewBox="0 0 24 24"><path d="M2 14c1 0 1-3 2.5-3S6 14 7.5 14 9 11 10.5 11 12 14 13.5 14 15 11 16.5 11 18 14 19.5 14 21 11 22 11"/><path d="M2 19h20"/></svg>',
 };
 
 // ------------------------------------------------------------------------------------------

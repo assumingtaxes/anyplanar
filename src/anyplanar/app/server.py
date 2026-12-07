@@ -36,6 +36,7 @@ SAMPLES = {  # file stem -> (label, one-line description)
     "rim": ("Lens rim", "Steep curved band, the hard case"),
     "ramp": ("Ramp", "A long slope that normally shows stair-steps"),
     "slope_steps": ("Slope steps", "Six ramps from 2° to 30°: how steep curved layers can go"),
+    "corrugated": ("Corrugated", "Ten small waves, 5 mm apart: a fine texture"),
 }
 MODEL_EXT = (".3mf", ".stl", ".obj")
 SLICED_EXT = (".gcode", ".gcode.3mf")

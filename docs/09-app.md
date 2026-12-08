@@ -119,7 +119,8 @@ by another multiplies the tangent of each slope by Z ÷ X. A corrugated board wi
 45°, curved layers follow about 29.5°, so they end up to 0.1 mm under the upper half of every
 side: 70 % smooth, and edge polishing lifts the top's lines there by the rest (to within about
 0.02 mm in a test run). Z 300 % (1.5 mm deep, sides 30°) is all in reach, and so are X 550 % or
-X 600 % with Z 330 %.
+X 600 % with Z 330 %. (Sliced with Bambu Studio, 0.1.13 refused Z 300 % at the safety check, "up
+to 0.17 mm deep": a false alarm about Bambu Studio's wipe at each layer change, fixed in 0.1.14.)
 
 Scaling all three keeps the slopes but not the room under the print head: the Dome at 200 %
 (120 mm across, 22 mm tall) is only 36 % in reach, against all of it at 100 %, because the head's

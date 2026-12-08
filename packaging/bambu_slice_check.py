@@ -6,6 +6,7 @@ analyse -> prepare -> Bambu Studio command-line slice -> finish -> safety check.
 "+grip" or "+smooth" after a model makes it with that ironing, "+align" with the top lines down
 the slope (e.g. data/models/ramp.3mf+smooth+align), "+tpu", "+tpuhf" or "+tpu90" in Generic TPU,
 Bambu TPU 95A HF or Bambu TPU 90A instead of PLA Basic (with that filament's starting values).
+"+z133.3", "+x80" or "+xyz50" sizes the model as the app's Size does (% along those axes).
 "+flat" makes the app's flat copy to compare instead: the same model sliced the normal way.
 
 Run by the bambu-studio job in .github/workflows/build-app.yml against the latest Bambu Studio
@@ -228,7 +229,7 @@ def main(argv: list[str]) -> int:
         "data/models/ramp.3mf+smooth+align", "data/models/rim.3mf+smooth", "data/models/slope_steps.3mf+grip",
         "data/models/ramp.3mf+smooth+tpu", "data/models/dome.3mf+smooth+tpuhf", "data/models/wave.3mf+smooth+tpu90",
         "data/models/ramp.3mf+flat", "data/models/slope_steps.3mf+flat+smooth+tpu",
-        "data/models/corrugated.3mf+smooth+tpuhf"]
+        "data/models/corrugated.3mf+smooth+tpuhf", "data/models/corrugated.3mf+smooth+tpuhf+z133.3"]
     work = Path(os.environ.get("ANYPLANAR_CHECK_DIR") or tempfile.mkdtemp(prefix="anyplanar-bbs-"))
     os.environ["ANYPLANAR_HOME"] = str(work / "home")
     os.environ["ANYPLANAR_OUTPUT"] = str(work / "out")
@@ -247,12 +248,22 @@ def main(argv: list[str]) -> int:
         fid = next((FILAMENT_FLAGS[f] for f in flags if f in FILAMENT_FLAGS), "bambu_pla_basic")
         fil = engine.filament(fid)
         flat = "flat" in flags
+        size = {}
+        for f in flags:
+            sm = re.fullmatch(r"([xyz]{1,3})(\d+(?:\.\d+)?)", f)
+            if sm:
+                size.update({f"scale_{a}_percent": float(sm.group(2)) for a in sm.group(1)})
         print(f"\n=== {path} ({plate}, {fil['label']}, ironing {iron}"
-              f"{', top lines down the slope' if align else ''}{', FLAT COPY to compare' if flat else ''})", flush=True)
+              f"{', top lines down the slope' if align else ''}{', FLAT COPY to compare' if flat else ''}"
+              f"{', size ' + ' '.join(f'{k[6]}{v:g}%' for k, v in size.items()) if size else ''})", flush=True)
         job = engine.Job.create(Path(path))
         opts = engine.filament_option_defaults(fid)
-        opts.update(plate_type=plate, ironing=iron, align_top_lines=align, filament=fid)
+        opts.update(plate_type=plate, ironing=iron, align_top_lines=align, filament=fid, **size)
         engine.analyze(job, engine.Options.from_dict(opts))
+        if size:
+            print(f"size: {job.meta['analysis']['model_size_mm']} mm (the file: {job.meta['size_mm']} mm), "
+                  f"steepest slope {job.meta['analysis']['max_slope_deg']:g} deg, "
+                  f"top relief {job.meta['analysis']['top_relief_mm']} mm")
         print(f"reach: {job.meta['analysis']['smooth_percent']}% of the curved top smooth "
               f"({job.meta['analysis']['verdict']}), turned {job.meta['analysis']['rotation_deg']:.0f} deg, "
               f"{job.meta['analysis'].get('curved_passes', 1)} set(s) of curved layers")

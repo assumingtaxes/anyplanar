@@ -45,6 +45,7 @@ from .toolpath import ironing, zaa
 from .toolpath.warp import refine_mesh, unwarp_gcode, warp_mesh
 
 PLATE_SIZE = (256.0, 256.0)
+MAX_HEIGHT = 250.0  # the P1S's build height
 PLATE_TYPES = ["Textured PEI Plate", "Cool Plate", "Engineering Plate", "High Temp Plate"]
 SAFETY_MARGIN_MM = {"careful": 1.0, "standard": 0.5}
 ANALYSIS_RES = 0.25
@@ -65,7 +66,11 @@ def _noop(step: str, frac: float, msg: str) -> None:
 
 
 class EngineError(Exception):
-    """An error with a message meant for the user."""
+    """An error with a message meant for the user (``code``: its kind, for the page)."""
+
+    def __init__(self, message: str, code: str | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 # ----------------------------------------------------------------------------------------------
@@ -95,6 +100,15 @@ class Options:
     iron_cool_min: float = 0.0
     # data/filaments/<id>.json: its Bambu Studio profile, melt-rate limit and starting values
     filament: str = "bambu_pla_basic"
+    # this model's size along its own X, Y and Z, in % of the file's: belongs to the model (not
+    # carried over to the next one, like the rotation) and changes the analysis
+    scale_x_percent: float = 100.0
+    scale_y_percent: float = 100.0
+    scale_z_percent: float = 100.0
+
+    @property
+    def scale(self) -> tuple[float, float, float]:
+        return (self.scale_x_percent, self.scale_y_percent, self.scale_z_percent)
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "Options":
@@ -131,7 +145,12 @@ class Options:
 IRONING_MODES = ("off", "grip", "smooth")
 # allowed ranges of the number settings (the app's sliders use the same)
 OPTION_RANGES = {"top_skin_mm": (0.4, 3.0), "iron_spacing_mm": (0.05, 0.3), "iron_flow_percent": (0.0, 30.0),
-                 "iron_speed_mm_s": (5.0, 60.0), "iron_press_mm": (0.0, 0.15), "iron_cool_min": (0.0, 20.0)}
+                 "iron_speed_mm_s": (5.0, 60.0), "iron_press_mm": (0.0, 0.15), "iron_cool_min": (0.0, 20.0),
+                 "scale_x_percent": (1.0, 10000.0), "scale_y_percent": (1.0, 10000.0),
+                 "scale_z_percent": (1.0, 10000.0)}
+SCALE_KEYS = ("scale_x_percent", "scale_y_percent", "scale_z_percent")
+# settings that belong to one model: a new model starts without them
+MODEL_OPTION_KEYS = ("rotation_deg",) + SCALE_KEYS
 
 
 def defaults() -> dict:
@@ -174,6 +193,29 @@ def head_model(safety: str = "careful") -> ToolheadModel:
 # ----------------------------------------------------------------------------------------------
 # geometry helpers
 # ----------------------------------------------------------------------------------------------
+def scale_mesh(mesh: Mesh, percent) -> Mesh:
+    """The model resized along its own X, Y and Z (``percent`` of the file's size, per axis)."""
+    f = np.asarray(percent, float) / 100.0
+    if np.allclose(f, 1.0):
+        return mesh
+    return Mesh(mesh.vertices * f, mesh.faces, name=mesh.name)
+
+
+def same_scale(a, b) -> bool:
+    return bool(np.allclose(np.asarray(a, float), np.asarray(b, float), rtol=0.0, atol=1e-6))
+
+
+def scale_tag(percent) -> str:
+    """For file names, so the prints of a test series at different sizes stay apart: '' at the
+    file's size, else the axes that differ, e.g. '_z150', '_x80z150', or '_xyz80' for all three."""
+    v = [round(float(p), 1) for p in percent]
+    if all(abs(p - 100.0) < 1e-9 for p in v):
+        return ""
+    if v[0] == v[1] == v[2]:
+        return f"_xyz{v[0]:g}"
+    return "_" + "".join(f"{a}{p:g}" for a, p in zip("xyz", v) if abs(p - 100.0) > 1e-9)
+
+
 def rotate_z(mesh: Mesh, deg: float) -> Mesh:
     if not deg:
         return mesh
@@ -298,11 +340,22 @@ class Job:
         return Options.from_dict(self.meta.get("options"))
 
     def base_mesh(self) -> Mesh:
+        """The model as in its file."""
         d = np.load(self.dir / "mesh.npz")
         return Mesh(d["vertices"], d["faces"], name=self.name)
 
+    @property
+    def scale(self) -> tuple[float, float, float]:
+        """The size it was last analysed at, in % of the file's along X, Y and Z."""
+        return tuple(float(v) for v in (self.meta.get("scale_percent") or (100.0, 100.0, 100.0)))
+
+    def file_stem(self, kind: str) -> str:
+        """Name of a file made for this model, e.g. 'Corrugated_z150_smooth'."""
+        return f"{self.name}{scale_tag(self.scale)}_{kind}"
+
     def placed_mesh(self) -> Mesh:
-        return place_on_plate(rotate_z(self.base_mesh(), self.meta.get("rotation_deg", 0.0)))
+        """As analysed: at its size, turned, on the middle of the plate."""
+        return place_on_plate(rotate_z(scale_mesh(self.base_mesh(), self.scale), self.meta.get("rotation_deg", 0.0)))
 
     def surface(self) -> HeightField:
         d = np.load(self.dir / "analysis.npz")
@@ -323,7 +376,11 @@ def analyze(job: Job, options: Options | None = None, progress: Progress = _noop
     d = defaults()
     head = head_model(options.safety)
     allowance = d["layer_allowance_mm"]
-    base = job.base_mesh()
+    base = scale_mesh(job.base_mesh(), options.scale)
+    size = base.bounds[1] - base.bounds[0]
+    if size[2] > MAX_HEIGHT:
+        raise EngineError(f"At this size the part is {size[2]:.0f} mm tall, more than the P1S can print "
+                          f"({MAX_HEIGHT:.0f} mm). Make it smaller under Size.", code="too_big")
     progress("analyze", 0.05, "Checking what the print head can reach")
     rotation_scores = None
     if options.rotation_deg is not None:
@@ -335,7 +392,8 @@ def analyze(job: Job, options: Options | None = None, progress: Progress = _noop
     mesh = place_on_plate(rotate_z(base, angle))
     size = mesh.bounds[1] - mesh.bounds[0]
     if size[0] > PLATE_SIZE[0] or size[1] > PLATE_SIZE[1]:
-        raise EngineError("This part doesn't fit on the P1S plate (256 × 256 mm).")
+        raise EngineError(f"At this size the part ({size[0]:.0f} × {size[1]:.0f} mm on the plate) doesn't fit on "
+                          f"the P1S plate (256 × 256 mm). Make it smaller under Size.", code="too_big")
     progress("analyze", 0.6, "Mapping the top surface")
     hf = rasterize_upper_envelope(mesh, ANALYSIS_RES, upward_only=True)
     progress("analyze", 0.7, "Planning curved layers")
@@ -385,8 +443,9 @@ def analyze(job: Job, options: Options | None = None, progress: Progress = _noop
     if not field.report.get("feasible", True):
         notes.append("This part is thin compared with how much its top curves, so a few layers will be "
                      "slightly thicker or thinner than ideal.")
-    if job.meta.get("unit_warning"):
-        notes.insert(0, job.meta["unit_warning"])
+    warning = unit_warning(base)  # at the size asked for (a model in centimetres, scaled up, is fine)
+    if warning:
+        notes.insert(0, warning)
 
     summary = {
         "verdict": verdict, "headline": headline, "detail": detail, "notes": notes,
@@ -398,8 +457,11 @@ def analyze(job: Job, options: Options | None = None, progress: Progress = _noop
         "layers_bent": int(field.report.get("layers_total", field.report.get("band_layers", 0))),
         "curved_passes": field.passes,
         "size_mm": [round(float(s), 1) for s in size],
+        # along its own X, Y and Z (before turning), at the size asked for
+        "model_size_mm": [round(float(s), 2) for s in base.bounds[1] - base.bounds[0]],
     }
     job.meta.update({"options": asdict(options), "rotation_deg": angle, "analysis": summary,
+                     "scale_percent": list(options.scale), "unit_warning": warning,
                      "field": field.report, "status": "analyzed"})
     for k in ("prepared", "result", "error"):
         job.meta.pop(k, None)
@@ -491,9 +553,10 @@ def prepare(job: Job, progress: Progress = _noop) -> Path:
     if job.meta.get("status") not in ("analyzed", "prepared", "done", "failed") or not (job.dir / "field.npz").exists():
         raise EngineError("Analyse the model first.")
     planned = job.meta.get("field", {}).get("skin_target_mm")
-    if planned is None or abs(float(planned) - job.options.top_skin_mm) > 1e-9:
-        # the even top skin is part of the layer plan (and jobs from before it have none): plan
-        # the layers again for the skin asked for
+    if (planned is None or abs(float(planned) - job.options.top_skin_mm) > 1e-9
+            or not same_scale(job.options.scale, job.scale)):
+        # the even top skin is part of the layer plan (and jobs from before it have none), and a
+        # new size is a new model: plan the layers again for the skin and size asked for
         analyze(job, job.options, progress)
     d = defaults()
     field = job.field()
@@ -794,10 +857,10 @@ def finish(job: Job, sliced: str | Path, out_dir: Path | None = None, progress: 
             raise EngineError(f"Couldn't save the print file in {out_dir} ({e.strerror or e}). "
                               "Choose another folder in Settings.") from e
         if is_3mf:
-            out = unique_path(out_dir, f"{job.name}_smooth", ".gcode.3mf")
+            out = unique_path(out_dir, job.file_stem("smooth"), ".gcode.3mf")
             bambu.write_gcode_3mf(sliced, out_text, out, plate=plates[0])
         else:
-            out = unique_path(out_dir, f"{job.name}_smooth", ".gcode")
+            out = unique_path(out_dir, job.file_stem("smooth"), ".gcode")
             out.write_text(out_text, encoding="utf-8")
         shutil.copy2(out, job.dir / ("result.gcode.3mf" if is_3mf else "result.gcode"))
     except EngineError as e:
@@ -844,7 +907,7 @@ def flat_key(job: Job) -> dict:
     o = job.options
     return {"filament": o.filament, "plate_type": o.plate_type, "infill_percent": o.infill_percent,
             "supports": o.supports, "top_skin_mm": o.top_skin_mm, "ironing": o.ironing != "off",
-            "rotation_deg": float(job.meta.get("rotation_deg", 0.0))}
+            "rotation_deg": float(job.meta.get("rotation_deg", 0.0)), "scale_percent": list(job.scale)}
 
 
 def finish_flat(job: Job, sliced: str | Path, out_dir: Path | None = None) -> Path:
@@ -866,7 +929,7 @@ def finish_flat(job: Job, sliced: str | Path, out_dir: Path | None = None) -> Pa
         raise EngineError(f"Couldn't save the print file in {out_dir} ({e.strerror or e}). "
                           "Choose another folder in Settings.") from e
     suffix = ".gcode.3mf" if is_3mf else ".gcode"
-    out = unique_path(out_dir, f"{job.name}_flat", suffix)
+    out = unique_path(out_dir, job.file_stem("flat"), suffix)
     shutil.copy2(sliced, out)
     for old in job.dir.glob("flat/flat.gcode*"):
         old.unlink()

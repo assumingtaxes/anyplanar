@@ -13,6 +13,7 @@ const S = {
   job: null,           // job.json of the open model
   busy: false,
   paths: null,         // toolpath data of the finished file
+  scaleLock: {},       // job id -> X, Y and Z sized together (true) or each on its own
 };
 let viewer = null;
 
@@ -87,7 +88,14 @@ const ICON = {
   save: '<svg viewBox="0 0 24 24"><path d="M12 4v11m0 0-4-4m4 4 4-4"/><path d="M5 19h14"/></svg>',
   wand: '<svg viewBox="0 0 24 24"><path d="m4 20 11-11"/><path d="m14 4 1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/><path d="m19 11 .7 1.3 1.3.7-1.3.7L19 15l-.7-1.3-1.3-.7 1.3-.7z"/></svg>',
   stairs: '<svg viewBox="0 0 24 24"><path d="M3 20h18"/><path d="M3 20v-3h4v-3h4v-3h4V8h4V4"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+  unlock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.6-1.8"/></svg>',
 };
+
+// numbers as people write them: no trailing zeros; sizes over 20 mm in whole millimetres
+const fmtNum = (v, digits) => String(Number(Number(v).toFixed(digits)));
+const fmtMM = (v) => (v >= 20 ? String(Math.round(v)) : fmtNum(v, 1));
+const fmtSize = (a) => a.map(fmtMM).join(' × ');
 const SAMPLE_ICON = {
   wave: '<svg viewBox="0 0 24 24"><path d="M2 15c3 0 3-5 6-5s3 5 6 5 3-5 6-5"/><path d="M2 20h20"/></svg>',
   dome: '<svg viewBox="0 0 24 24"><path d="M3 19c0-6 4-10 9-10s9 4 9 10"/><path d="M2 19h20"/></svg>',
@@ -213,7 +221,7 @@ function ring(pct) {
 
 function renderReview() {
   const j = S.job, a = j.analysis, o = j.options || S.status.defaults;
-  const size = (a.size_mm || j.size_mm || []).map((v) => Math.round(v)).join(' × ');
+  const size = fmtSize(a.model_size_mm || a.size_mm || j.size_mm || []);
   const flat = a.verdict === 'flat';
   const notes = [...(a.notes || [])];
   if (a.rotation_deg) notes.unshift(`Turned ${Math.round(a.rotation_deg)}° on the plate so the print head has more room. Bambu Studio will show it the same way.`);
@@ -233,9 +241,11 @@ function renderReview() {
     ${flat ? '' : `<div class="facts">
       <div class="fact"><b>${a.layers_bent}</b><span>curved layers</span></div>
       <div class="fact"><b>${a.top_relief_mm} mm</b><span>height of the curved top</span></div>
+      <div class="fact"><b>${Math.round(a.max_slope_deg)}°</b><span>steepest slope</span></div>
     </div>`}
     <div class="group">
       <div class="group-title">Settings</div>
+      ${sizeControl(j, o)}
       <div class="opt">
         <div class="opt-text"><b>Room around the print head</b><small>${o.safety === 'careful' ? 'Careful keeps 1 mm extra. Best until you know your printer.' : 'Standard keeps 0.5 mm extra and reaches a bit more.'}</small></div>
         <div class="seg" role="group" aria-label="Room around the print head">
@@ -321,6 +331,74 @@ function renderReview() {
     </div>`;
 }
 
+// ------------------------------------------------------------------------------------------
+// size: X, Y and Z in % of the file's, locked together or each on its own
+// ------------------------------------------------------------------------------------------
+const scaleOf = (o) => [o.scale_x_percent ?? 100, o.scale_y_percent ?? 100, o.scale_z_percent ?? 100].map(Number);
+
+function scaleLocked(j, pct) {
+  if (j.id in S.scaleLock) return S.scaleLock[j.id];
+  return pct.every((p) => Math.abs(p - pct[0]) < 1e-9);  // a model sized unevenly opens unlocked
+}
+
+function sizeControl(j, o) {
+  const pct = scaleOf(o);
+  const file = j.size_mm || [0, 0, 0];
+  const locked = scaleLocked(j, pct);
+  const changed = pct.some((p) => Math.abs(p - 100) > 1e-9);
+  const rows = ['X', 'Y', 'Z'].map((ax, i) => `
+        <span class="axis">${ax}</span>
+        <label class="num"><input type="number" inputmode="decimal" min="1" max="10000" step="any" value="${fmtNum(pct[i], 1)}" data-scale="${i}" data-unit="pct" aria-label="${ax} size in percent"><i>%</i></label>
+        <label class="num"><input type="number" inputmode="decimal" min="0.01" step="any" value="${fmtNum(file[i] * pct[i] / 100, 2)}" data-scale="${i}" data-unit="mm" aria-label="${ax} size in millimetres"><i>mm</i></label>`).join('');
+  return `
+      <div class="opt">
+        <div class="opt-text"><b>Size</b><small>${locked ? 'Locked: X, Y and Z change together.' : 'Unlocked: each changes on its own. More Z makes the slopes steeper.'}</small></div>
+        <button type="button" class="lock ${locked ? 'on' : ''}" data-action="scale-lock" aria-pressed="${locked}" aria-label="${locked ? 'Unlock X, Y and Z' : 'Lock X, Y and Z together'}" title="${locked ? 'Unlock to change X, Y and Z separately' : 'Lock to change X, Y and Z together'}">${locked ? ICON.lock : ICON.unlock}</button>
+      </div>
+      <div class="size-grid">${rows}
+      </div>
+      ${changed ? `<div class="opt-note">${esc(fmtSize(file))} mm in the file. <button type="button" class="link" data-action="scale-reset">Back to 100 %</button></div>` : ''}`;
+}
+
+async function onScaleChange(input) {
+  const j = S.job, cur = scaleOf(j.options || S.status.defaults), file = j.size_mm || [0, 0, 0];
+  const i = Number(input.dataset.scale), v = Number(input.value);
+  const want = input.dataset.unit === 'mm' ? (file[i] > 0 ? 100 * v / file[i] : NaN) : v;
+  if (!Number.isFinite(want) || want <= 0) { toast('Type a size above zero.'); return rerenderReview(); }
+  let next = scaleLocked(j, cur) ? cur.map((c) => c * want / cur[i]) : cur.map((c, k) => (k === i ? want : c));
+  next = next.map((p) => Math.round(p * 10) / 10);
+  if (next.some((p) => p < 1 || p > 10000)) { toast('Size goes from 1 % to 10000 % of the file\u2019s.'); return rerenderReview(); }
+  const mm = file.map((f, k) => f * next[k] / 100);
+  if (mm[0] > 256 || mm[1] > 256 || mm[2] > 250) {
+    toast(`That would be ${fmtSize(mm)} mm, bigger than the P1S can print (256 × 256 × 250 mm).`, 7000);
+    return rerenderReview();
+  }
+  if (next.every((p, k) => Math.abs(p - cur[k]) < 1e-9)) return rerenderReview();
+  await analyze({ scale_x_percent: next[0], scale_y_percent: next[1], scale_z_percent: next[2] });
+}
+
+// a part too big for the plate: the largest size with the same proportions that fits, with room to turn it
+function fitScale() {
+  const cur = scaleOf((S.job && S.job.options) || S.status.defaults), file = (S.job && S.job.size_mm) || [1, 1, 1];
+  const k = 0.95 * Math.min(256 / (file[0] * cur[0] / 100), 256 / (file[1] * cur[1] / 100), 250 / (file[2] * cur[2] / 100));
+  return cur.map((c) => Math.max(1, Math.floor(c * k * 10) / 10));
+}
+
+function fitLabel() {
+  const f = fitScale();
+  return f.every((p) => p === f[0]) ? `${fmtNum(f[0], 1)} %` : f.map((p, k) => `${'XYZ'[k]} ${fmtNum(p, 1)} %`).join(', ');
+}
+
+// the panel again, keeping "More settings" open and the scroll where it was
+function rerenderReview() {
+  const open = $('#panel details.more')?.open;
+  const top = $('#panel').scrollTop;
+  renderReview();
+  const more = $('#panel details.more');
+  if (more && open) more.open = true;
+  $('#panel').scrollTop = top;
+}
+
 const IRONING_HELP = {
   off: 'A slow extra pass over the curved top. Adds print time.',
   grip: 'Bambu Studio\'s ironing, bent onto the curve: flatter, with a fine grippy texture.',
@@ -339,14 +417,7 @@ async function onOptionChange(key, value) {
   }
   try {
     S.job = await api(`/api/jobs/${S.job.id}/options`, { method: 'POST', json: { [key]: value } });
-    if (key === 'ironing' || key === 'filament') {  // help texts and settings change with them
-      const open = $('#panel details.more')?.open;
-      const top = $('#panel').scrollTop;
-      renderReview();
-      const more = $('#panel details.more');
-      if (more && open) more.open = true;
-      $('#panel').scrollTop = top;
-    }
+    if (key === 'ironing' || key === 'filament') rerenderReview();  // help texts and settings change with them
   } catch (e) { toast(e.message); }
 }
 
@@ -553,6 +624,7 @@ function renderError(e, { retry = false, back = false } = {}) {
     <div class="cta">
       ${code === 'no_slicer' ? '<button type="button" class="btn btn-primary btn-big" data-action="settings">Choose Bambu Studio</button>' : ''}
       ${retry && code !== 'no_slicer' ? '<button type="button" class="btn btn-primary btn-big" data-action="make">Try again</button>' : ''}
+      ${code === 'too_big' && S.job && S.job.size_mm ? `<button type="button" class="btn btn-primary btn-big" data-action="scale-fit">Make it fit (${esc(fitLabel())})</button>` : ''}
       <div class="cta-alt">
         ${S.job && S.job.analysis ? '<button type="button" class="link" data-action="back-review">Back to the model</button>' : ''}
         ${S.job && S.job.analysis ? '<button type="button" class="link" data-action="manual">Slice it myself</button>' : ''}
@@ -632,7 +704,7 @@ async function manualGet() {
 // ------------------------------------------------------------------------------------------
 async function action(name) {
   const j = S.job;
-  if (S.busy && ['make', 'flat', 'home', 'back-review', 'reset-options'].includes(name)) {
+  if (S.busy && ['make', 'flat', 'home', 'back-review', 'reset-options', 'scale-reset', 'scale-fit'].includes(name)) {
     return toast('anyplanar is still slicing. This takes under a minute.');
   }
   try {
@@ -641,11 +713,20 @@ async function action(name) {
       case 'flat': return makeFlat();
       case 'manual': return openManual();
       case 'settings': return openSettings();
-      case 'reset-options': {  // back to the defaults for this filament (keeps it, and this model's rotation)
-        const { rotation_deg, ...d } = S.status.defaults;
+      case 'reset-options': {  // back to the defaults for this filament (keeps it, and this model's rotation and size)
+        const { rotation_deg, scale_x_percent, scale_y_percent, scale_z_percent, ...d } = S.status.defaults;
         const fid = (S.job.options || {}).filament || d.filament;
         const f = (S.status.filaments || []).find((x) => x.id === fid);
         return analyze({ ...d, filament: fid, ...(f ? f.defaults : {}) });
+      }
+      case 'scale-lock': {
+        S.scaleLock[j.id] = !scaleLocked(j, scaleOf(j.options || S.status.defaults));
+        return rerenderReview();
+      }
+      case 'scale-reset': return analyze({ scale_x_percent: 100, scale_y_percent: 100, scale_z_percent: 100 });
+      case 'scale-fit': {
+        const [x, y, z] = fitScale();
+        return analyze({ scale_x_percent: x, scale_y_percent: y, scale_z_percent: z });
       }
       case 'home': S.job = null; S.paths = null; showScreen('start'); refreshStatus().catch(() => {}); return;
       case 'back-review':
@@ -717,6 +798,7 @@ function wire() {
     if (ir && !ir.classList.contains('on')) onOptionChange('ironing', ir.dataset.ironing);
   });
   panel.addEventListener('change', (e) => {
+    if (e.target.dataset.scale !== undefined) { if (!S.busy) onScaleChange(e.target); return; }
     const k = e.target.dataset.opt;
     if (!k) return;
     const v = e.target.type === 'checkbox' ? e.target.checked : e.target.type === 'range' ? Number(e.target.value) : e.target.value;

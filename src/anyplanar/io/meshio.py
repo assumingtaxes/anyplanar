@@ -89,7 +89,7 @@ def unit_warning(mesh: Mesh) -> str | None:
     size = mesh.bounds[1] - mesh.bounds[0]
     if size.max() < 3:
         return ("This model is tiny (under 3 mm). If it was exported in centimetres or inches, "
-                "re-export it in millimetres.")
+                "re-export it in millimetres, or set its Size to 1000 % (centimetres) or 2540 % (inches).")
     if size[:2].max() > 256 or size[2] > 250:
         return "This model is bigger than the P1S build plate (256 × 256 × 250 mm)."
     return None

@@ -65,3 +65,16 @@ def test_mesh_is_closed():
         tri = m.triangles()
         vol = np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2])).sum() / 6
         assert vol > 0, name
+
+
+def test_size_tags_for_file_names():
+    from anyplanar import engine
+
+    assert engine.scale_tag((100, 100, 100)) == ""
+    assert engine.scale_tag((100, 100, 150)) == "_z150"
+    assert engine.scale_tag((80, 100, 133.33)) == "_x80z133.3"
+    assert engine.scale_tag((50, 50, 50)) == "_xyz50"
+    m = engine.scale_mesh(testmodels.ramp(), (200, 100, 50))
+    size = m.bounds[1] - m.bounds[0]
+    r = testmodels.ramp()
+    assert np.allclose(size, (r.bounds[1] - r.bounds[0]) * [2, 1, 0.5])

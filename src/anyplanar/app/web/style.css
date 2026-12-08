@@ -200,7 +200,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .notes li.warn { color: #8a4f00; }
 .notes li.warn::before { content: "!"; background: var(--polish-soft); color: var(--polish); font-style: normal; font-family: inherit; }
 
-.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .fact { padding: 10px 12px; border-radius: 10px; background: var(--bg); }
 .fact b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
 .fact span { font-size: 12px; color: var(--muted); }
@@ -229,6 +229,16 @@ details.more summary { cursor: pointer; font-size: 14px; font-weight: 600; color
 details.more summary::before { content: "›"; display: inline-block; transition: transform .15s; font-size: 18px; line-height: 1; }
 details.more[open] summary::before { transform: rotate(90deg); }
 details.more .group { margin-top: 14px; }
+.lock { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); cursor: pointer; }
+.lock.on { background: var(--accent-soft); border-color: transparent; color: var(--accent-strong); }
+.lock svg { width: 18px; height: 18px; }
+.lock:focus-visible { outline: 3px solid rgba(15, 154, 123, .45); outline-offset: 2px; }
+.size-grid { display: grid; grid-template-columns: 14px 1fr 1fr; gap: 6px 8px; align-items: center; margin-top: -4px; }
+.size-grid .axis { font-size: 13px; font-weight: 700; color: var(--faint); }
+.num { position: relative; display: block; min-width: 0; }
+.num input { width: 100%; padding-right: 40px; font-variant-numeric: tabular-nums; -moz-appearance: textfield; appearance: textfield; }
+.num input::-webkit-outer-spin-button, .num input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.num i { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-style: normal; font-size: 12.5px; color: var(--faint); pointer-events: none; }
 .infill { display: flex; align-items: center; gap: 8px; }
 .infill input[type=range] { width: 110px; accent-color: var(--accent); }
 .infill output { min-width: 38px; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; font-size: 14px; }

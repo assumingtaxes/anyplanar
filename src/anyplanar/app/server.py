@@ -61,9 +61,10 @@ def save_settings(s: dict) -> None:
 
 def remember_options(opts: "engine.Options") -> None:
     """The settings last used become the starting point for the next model (a test series of
-    small prints keeps its tweaks). The rotation belongs to one model and isn't carried over."""
+    small prints keeps its tweaks). The rotation and the size belong to one model and aren't
+    carried over."""
     s = load_settings()
-    s["last_options"] = {k: v for k, v in engine.asdict(opts).items() if k != "rotation_deg"}
+    s["last_options"] = {k: v for k, v in engine.asdict(opts).items() if k not in engine.MODEL_OPTION_KEYS}
     # and, per filament, the settings that go with it (ironing, infill): see with_filament
     s.setdefault("by_filament", {})[opts.filament] = {k: getattr(opts, k) for k in engine.FILAMENT_OPTION_KEYS}
     save_settings(s)
@@ -167,7 +168,7 @@ class App:
                 t.state = "done"
                 t.overall = 1.0
             except engine.EngineError as e:
-                t.error, t.state = str(e), "error"
+                t.error, t.code, t.state = str(e), e.code, "error"
             except bs.SliceError as e:
                 t.error, t.code, t.state = str(e), "slice_failed", "error"
             except NoSlicer:
@@ -593,7 +594,7 @@ def api_open(h: Handler, jid: str, query):
             raise engine.EngineError("Editing in Bambu Studio needs Bambu Studio installed (see Settings).")
         if "prepared" not in job.meta:
             engine.prepare(job)
-        out = engine.unique_path(output_dir(), f"{job.name}_editable", ".3mf")
+        out = engine.unique_path(output_dir(), job.file_stem("editable"), ".3mf")
         bs.make_project(job, out)
         bs.open_in(app, out)
         return h.json({"opened": str(out), "with": app.label})

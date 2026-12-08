@@ -1,6 +1,7 @@
 """The app's local server: access rules, the analyse flow, manual mode, and (when PrusaSlicer is
 installed, as a stand-in for Bambu Studio) the whole make-it-smooth flow."""
 
+import base64
 import json
 import shutil
 import threading
@@ -97,6 +98,47 @@ def test_the_corrugated_sample_is_all_in_reach_without_turning(server):
     # grid allows along X and Y, so they need no turning
     assert a["smooth_percent"] == 100 and a["rotation_deg"] == 0
     assert abs(a["top_relief_mm"] - 0.6) < 0.05 and a["max_slope_deg"] < 21.8
+
+
+def test_size_scales_the_model_and_stays_with_it(server):
+    # deeper waves to find the slope limit: only Z of the Corrugated sample, 0.6 -> 1.0 mm deep
+    _, job = call(server, "/api/samples/corrugated", "POST")
+    assert job["size_mm"] == [50.0, 30.0, 3.6]
+    task = wait(server, call(server, f"/api/jobs/{job['id']}/analyze", "POST",
+                             {"scale_z_percent": 166.7, "infill_percent": 10})[1])
+    assert task["state"] == "done", task
+    a, j = task["result"]["analysis"], task["result"]["job"]
+    assert np.allclose(a["model_size_mm"], [50, 30, 6.0], atol=0.01)
+    assert abs(a["top_relief_mm"] - 1.0) < 0.05 and 30 <= a["max_slope_deg"] <= 34
+    assert j["options"]["scale_z_percent"] == 166.7 and j["scale_percent"] == [100, 100, 166.7]
+    _, prev = call(server, f"/api/jobs/{job['id']}/preview")
+    z = np.frombuffer(base64.b64decode(prev["positions"]), np.float32).reshape(-1, 3)[:, 2]
+    assert abs(z.max() - 6.0) < 0.01  # the 3D view shows it at its new size
+    # Make it smooth re-checks a size saved without checking (here: back to 100 %) before slicing
+    call(server, f"/api/jobs/{job['id']}/options", "POST", {"scale_z_percent": 100})
+    task = wait(server, call(server, f"/api/jobs/{job['id']}/prepare", "POST")[1])
+    assert task["state"] == "done", task
+    j = task["result"]["job"]
+    assert j["scale_percent"] == [100, 100, 100] and abs(j["prepared"]["real_top_z"] - 3.6) < 0.01
+    # the next model starts at its own size, with the other settings carried over
+    _, ramp = call(server, "/api/samples/ramp", "POST")
+    task = wait(server, call(server, f"/api/jobs/{ramp['id']}/analyze", "POST", {})[1])
+    o = task["result"]["job"]["options"]
+    assert (o["scale_x_percent"], o["scale_y_percent"], o["scale_z_percent"]) == (100, 100, 100)
+    assert o["infill_percent"] == 10
+
+
+def test_a_size_too_big_for_the_printer_says_so(server):
+    _, job = call(server, "/api/samples/corrugated", "POST")
+    assert wait(server, call(server, f"/api/jobs/{job['id']}/analyze", "POST", {})[1])["state"] == "done"
+    task = wait(server, call(server, f"/api/jobs/{job['id']}/analyze", "POST",
+                             {"scale_x_percent": 600, "scale_y_percent": 600, "scale_z_percent": 600})[1])
+    assert task["state"] == "error" and task["code"] == "too_big" and "Size" in task["error"]
+    task = wait(server, call(server, f"/api/jobs/{job['id']}/analyze", "POST", {"scale_z_percent": 8000})[1])
+    assert task["state"] == "error" and task["code"] == "too_big" and "tall" in task["error"]
+    # the model keeps the size it had
+    _, j = call(server, f"/api/jobs/{job['id']}")
+    assert j["options"]["scale_x_percent"] == 100 and j["analysis"]["model_size_mm"] == [50.0, 30.0, 3.6]
 
 
 def test_the_last_settings_carry_over_to_the_next_model(server):

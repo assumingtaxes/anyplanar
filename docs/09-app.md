@@ -83,6 +83,38 @@ plastic laid on the way down each slope.
 
 If you change a setting afterwards, the flat copy no longer matches and the button comes back.
 
+### Finding the limits with Size
+
+*Size* (since 0.1.13) changes a model without CAD, which makes it quick to find how far curved
+layers go. Changing Z alone, or X and Y alone, changes the slopes; changing all three together
+keeps them but makes the curved top taller or shorter.
+
+On the **Corrugated** sample, Z changes how deep the waves are and X how far apart, and the
+steepest slope is atan(π × depth / distance between crests). What the analysis says (the slopes as
+the app shows them, measured on its 0.25 mm grid, a little under the exact 23.7°, 26.7° and 29.5°):
+
+| Size (X = Y = 100 %) | waves | steepest slope | in reach |
+|---|---|---|---|
+| Z 100 % | 0.6 mm deep | 20° | all, not turned |
+| Z 116.7 % | 0.7 mm | 23° | all, turned 30° |
+| Z 133.3 % | 0.8 mm | 26° | all, turned 45° |
+| Z 150 % | 0.9 mm | 29° | all, turned 45° |
+| Z 166.7 % | 1 mm | 32° | all, turned 45° |
+| Z 200 % | 1.2 mm | 37° | 55 % |
+
+X at 80 % (waves 4 mm apart, still 0.6 mm deep) makes them 25° steep. On paper everything up to
+about 32° prints in curved layers when the part is turned so the slopes run diagonally, where the
+print head has the most room. How steep the nozzle's flat tip can really follow without pushing
+into the line beside it hasn't been printed yet (about 25° by the line width): print the deeper
+ones in turn, one change per print, and look for where the waves stop coming out smooth.
+
+Scaling all three keeps the slopes but not the room under the print head: the Dome at 200 %
+(120 mm across, 22 mm tall) is only 36 % in reach, against all of it at 100 %, because the head's
+fan ducts would touch its taller top (at 400 %, 240 mm across, 18 %). Bigger models also take
+longer to check, most of it planning the curved layers: the Dome takes 3 seconds at 100 %, 30 at
+200 % and about 9 minutes at 400 %. Shallow ones stay quick: the Corrugated sample at 200 % (100 ×
+60 mm) takes a few seconds.
+
 Expect the smooth print to take longer: in PLA the flat ramp takes about 13 minutes in Bambu Studio's
 estimate and the smooth one about 16 with *Grip* ironing, 20½ with *Smooth* (0.1.10's estimates; 20 and
 25 in 0.1.9, whose solid top was thicker). Its curved layers get very thin at the low end, so it needs
@@ -95,6 +127,7 @@ model opened with it (for example dropped on its icon) appears there.
 
 | setting | what it does |
 |---|---|
+| Size | since 0.1.13: the model's X, Y and Z, in % of its file or in mm. With the lock closed (the default) they change together; open it to change one alone. The model is checked again with every change, and the 3D view, the facts (curved layers, height of the curved top, steepest slope) and the print use the new size. The size belongs to the model: the next model starts at 100 %, and *Reset to defaults* keeps it. Files made at another size carry it in their name (`Corrugated_z133.3_smooth.gcode.3mf`). A part too big for the plate is turned down to a size that fits with *Make it fit*. See [Finding the limits with Size](#finding-the-limits-with-size). |
 | Room around the print head | *Careful* (default) keeps 1 mm of extra clearance around the sock, ducts and fan. *Standard* keeps 0.5 mm and reaches a little more. The nozzle cone itself is modelled exactly. |
 | Turn for the best result | tries 12 rotations about Z and keeps the one where the head can follow the most. It keeps your orientation unless another is clearly better. |
 | Polish steep edges | Z anti-aliasing on the areas curved layers can't reach. |
@@ -214,7 +247,8 @@ A test plan, one change per print as with PLA:
 1. the ramp in TPU, *Iron the top* Off: as smooth as in PLA? strings or blobs?
 2. the ramp in TPU with *Smooth*;
 3. the dome in TPU at 10 % infill: squeeze it (too hard, too soft?);
-4. *Corrugated* in TPU with *Smooth*: a fine texture, all of it in curved layers;
+4. *Corrugated* in TPU with *Smooth*: a fine texture, all of it in curved layers; then deeper,
+   with *Size* (see [Finding the limits with Size](#finding-the-limits-with-size));
 5. your pad.
 
 ### Other ways to slice
@@ -335,6 +369,7 @@ anyplanar.exe / anyplanar.app  (PyInstaller, packaging/anyplanar.spec)
 | even top skin, softer top, Smooth ironing downhill (0.1.10) | **tested** with PrusaSlicer standing in (`tests/test_passes.py`, `tests/test_ironing.py`): the Dome's top 1 mm is in even 0.2 mm layers on more than 95 % of it outside the second pass's rim (on the rim, pass 1's top layers carry the skin on), its second pass has 8 layers (7), and every sample passes the safety check without the head touching. Solid top layers: Dome and wave 5 (13), slope_steps 7 (16), rim 6 (15), ramp 12 (29), and the prints take 20–30 % less time (the Dome 26 min 6 s against 34 min 50 s). Smooth on the TPU Dome: every stroke on the slopes downhill, plastic per area 0.95–1.05 of the setting (5th–95th percentile; 0.5–1.5 in bands in 0.1.9), the two passes' ironing blended over 1.5 mm; ironing takes about 37 min (about 24). Through Bambu Studio 2.9.2 (the **bambu-studio** CI job) all 11 cases pass the safety check: the Dome in TPU 95A HF with Smooth 30 min 52 s + 27 min ironing, in PLA 23 min 46 s + 20 min (0.1.9: 27 min 59 s + 9 min); the wave with Smooth 26 min 9 s + 16 min (31 min 4 s + 15 min), in TPU 90A 1 h 6 min 23 s + 24 min (1 h 34 min 6 s + 24 min); the ramp with Grip 15 min 47 s (20 min 6 s), with Smooth 15 min 34 s + 5 min (19 min 43 s + 5 min), in Generic TPU with Smooth 44 min 25 s + 8 min (1 h 4 min 58 s + 8 min); the rim with Smooth 10 min 30 s + 1 min (11 min 57 s + 1 min); slope_steps with Grip 17 min 35 s (20 min 28 s). 0.1.10's first build ironed the wave for 173 min (224 in TPU 90A): its lines closed into loops. Fixed before release (`docs/05-algorithms.md`, *The crown*; `tests/test_ironing.py`). **Printed** on a P1S (the Dome in TPU 95A HF with Smooth): "definitely better", smooth on about half of the top; rough where each ironing run had gone in its first 6 to 7 minutes (the left half of the middle, the back right quarter of the outer part), which 0.1.11 works on. The ring still shows as a line |
 | cooling before Smooth ironing (0.1.11) | **tested** with PrusaSlicer standing in (`tests/test_ironing.py`, `tests/test_filament.py`, `tests/test_app.py`): before each run that irons at least 2 cm² the nozzle retracts, rises 1 mm above everything printed, parks 10 mm beside the part (not beside the purge line), turns the fans to full and cools 60 °C until the last minute, waits with `M400 S60`, then puts the fans back as they were and returns. The ironing itself is unchanged. Settings saved before 0.1.11 take the filament's starting value (8 min for the TPUs). On the TPU Dome every spot is ironed at least 9 minutes after it was printed (2 before). The rim's 22 small runs don't wait. Every sample passes the safety check. Through Bambu Studio 2.9.2 (the **bambu-studio** CI job) all 11 cases pass the safety check: the Dome in TPU 95A HF with Smooth 30 min 52 s + 27 min ironing + 16 min cooling, the ramp in Generic TPU 44 min 25 s + 8 min ironing + 8 min cooling, the wave in TPU 90A 1 h 6 min 23 s + 24 min ironing + 8 min cooling; the PLA cases as in 0.1.10 (none of them waits). **Printed** on a P1S (the Dome in TPU 95A HF with Smooth): "made an improvement, just one quarter is a bit rough, but overall becoming better" |
 | the Corrugated sample (0.1.12) | **tested** with PrusaSlicer standing in (`tests/test_app.py`, `tests/test_threemf.py`): all of it in reach (100 %), not turned, 9 layers bent, its top in 5 even layers that follow the waves. In TPU 95A HF with Smooth the ironing runs in straight lines across the waves (its fall lines all lie along the strip, half one way and half the other), back and forth, 9 minutes pressing and 5 going up the slopes without plastic, after one 8-minute cooling wait; melt rate at most 12.0 mm³/s; it passes the safety check without the head touching. Through Bambu Studio 2.9.2 (the **bambu-studio** CI job, now 12 cases, all passing the safety check): in TPU 95A HF with Smooth 12 min 30 s + 8 min ironing + 8 min cooling, all in reach, not turned, every ironing line within 15° of the fall line; the other 11 cases' times are as in 0.1.11. **Not yet printed** |
+| Size (0.1.13) | **tested** with PrusaSlicer standing in (`tests/test_app.py`, `tests/test_threemf.py`) and in the app's page (Chromium): X, Y and Z change the model for the analysis, the 3D view, the slice, the flat copy and the file names; with the lock closed they keep their proportions (X typed as 100 mm took the Corrugated sample from 100 / 100 / 166.7 % to 200 / 200 / 333.4 %); a size bigger than the P1S is refused before anything runs, and a model too big when opened offers *Make it fit*; the next model starts at 100 % with the other settings carried over; *Make it smooth* checks again a size saved without checking. The Corrugated sample at Z 133.3 % (0.8 mm deep, turned 45°) in TPU 95A HF with Smooth passes the safety check without the head touching. **Not yet printed** |
 | flat copy to compare (0.1.8) | **tested** with PrusaSlicer standing in (`tests/test_app.py::test_flat_copy_to_compare`): the ramp's flat copy is printed in flat layers to its full height, saved next to the smooth file, and marked out of date once a setting it was sliced with changes. The settings it hands Bambu Studio are the vendor profile plus the user's choices, none of the squashed slice's (`tests/test_integration.py`). The **bambu-studio** CI job slices flat copies through Bambu Studio and checks them. With Bambu Studio 2.9.2: the ramp in PLA, 72 flat layers to 14.4 mm in 13 min 2 s (the smooth ramp: 20 min 8 s), and slope_steps in Generic TPU with ironing, 62 layers in 37 min 16 s with gyroid infill and Bambu Studio's top ironing. Both carry the right filament and hold no model, so Bambu Studio opens them on Preview. **Not yet printed** |
 | editable project 3MF + `post_process` hook inside Bambu Studio | written from Bambu Studio's source, **not yet run** (marked beta in the app) |
 | native window (pywebview) and file dialogs on Windows/macOS | opened on Windows by a user with 0.1.0, which froze on the next launch; the fix in 0.1.1 is **not yet confirmed on Windows**. The single-instance handover is tested in the browser mode (`tests/test_app.py`) |

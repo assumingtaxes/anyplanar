@@ -67,6 +67,7 @@ jobs:
             ${{ runner.temp }}/check/home/jobs/*/slice_log.txt
             ${{ runner.temp }}/check/home/jobs/*/slice/result.json
             ${{ runner.temp }}/check/out/*
+            ${{ runner.temp }}/check/failed/
           if-no-files-found: warn
 
   build:

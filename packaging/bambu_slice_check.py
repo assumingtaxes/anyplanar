@@ -8,6 +8,8 @@ the slope (e.g. data/models/ramp.3mf+smooth+align), "+tpu", "+tpuhf" or "+tpu90"
 Bambu TPU 95A HF or Bambu TPU 90A instead of PLA Basic (with that filament's starting values).
 "+z133.3", "+x80" or "+xyz50" sizes the model as the app's Size does (% along those axes).
 "+flat" makes the app's flat copy to compare instead: the same model sliced the normal way.
+"+rot45" turns it 45 deg on the plate instead of letting the analysis choose. "gen:board"
+instead of a file is a model made here (see generated_model).
 
 Run by the bambu-studio job in .github/workflows/build-app.yml against the latest Bambu Studio
 release. Exits non-zero, printing Bambu Studio's log, if any model fails.
@@ -19,11 +21,34 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
 import zipfile
 from pathlib import Path
+
+
+def generated_model(name: str, work: Path) -> Path:
+    """A model made here rather than read from data/models. "board": a 30 x 50 x 1 mm board with
+    20 sine grooves along X, 1.5 mm apart and 0.5 mm deep, a crest at each end. At X 500 % Y 20 %
+    Z 300 % it is a 150 x 10 x 3 mm strip with flanks up to 32 deg: a board like it passed the
+    safety check with the stand-in slicer but failed it with Bambu Studio's toolpaths (0.1.13)."""
+    import numpy as np
+
+    from anyplanar import testmodels
+    from anyplanar.io.threemf import save_3mf
+
+    if name != "board":
+        raise SystemExit(f"no generated model called {name!r}")
+    length, width = 30.0, 50.0
+    mesh = testmodels.heightfield_solid(lambda u, v: (u * length, (v - 0.5) * width),
+                                        lambda x, y: 0.75 + 0.25 * np.cos(2 * math.pi * x / 1.5),
+                                        480, 8, name)
+    out = work / "models" / f"{name}.3mf"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    save_3mf(out, mesh)
+    return out
 
 
 def explain_contact(engine, job, sliced, at) -> None:
@@ -229,7 +254,8 @@ def main(argv: list[str]) -> int:
         "data/models/ramp.3mf+smooth+align", "data/models/rim.3mf+smooth", "data/models/slope_steps.3mf+grip",
         "data/models/ramp.3mf+smooth+tpu", "data/models/dome.3mf+smooth+tpuhf", "data/models/wave.3mf+smooth+tpu90",
         "data/models/ramp.3mf+flat", "data/models/slope_steps.3mf+flat+smooth+tpu",
-        "data/models/corrugated.3mf+smooth+tpuhf", "data/models/corrugated.3mf+smooth+tpuhf+z133.3"]
+        "data/models/corrugated.3mf+smooth+tpuhf", "data/models/corrugated.3mf+smooth+tpuhf+z133.3",
+        "gen:board+smooth+tpu+x500+y20+z300+rot45", "gen:board+smooth+tpuhf+x500+y20+z300+rot45"]
     work = Path(os.environ.get("ANYPLANAR_CHECK_DIR") or tempfile.mkdtemp(prefix="anyplanar-bbs-"))
     os.environ["ANYPLANAR_HOME"] = str(work / "home")
     os.environ["ANYPLANAR_OUTPUT"] = str(work / "out")
@@ -256,9 +282,12 @@ def main(argv: list[str]) -> int:
         print(f"\n=== {path} ({plate}, {fil['label']}, ironing {iron}"
               f"{', top lines down the slope' if align else ''}{', FLAT COPY to compare' if flat else ''}"
               f"{', size ' + ' '.join(f'{k[6]}{v:g}%' for k, v in size.items()) if size else ''})", flush=True)
-        job = engine.Job.create(Path(path))
+        job = engine.Job.create(generated_model(path[4:], work) if path.startswith("gen:") else Path(path))
         opts = engine.filament_option_defaults(fid)
         opts.update(plate_type=plate, ironing=iron, align_top_lines=align, filament=fid, **size)
+        rot = next((float(f[3:]) for f in flags if re.fullmatch(r"rot\d+(?:\.\d+)?", f)), None)
+        if rot is not None:
+            opts.update(rotation_deg=rot)
         engine.analyze(job, engine.Options.from_dict(opts))
         if size:
             print(f"size: {job.meta['analysis']['model_size_mm']} mm (the file: {job.meta['size_mm']} mm), "
@@ -266,7 +295,7 @@ def main(argv: list[str]) -> int:
                   f"top relief {job.meta['analysis']['top_relief_mm']} mm")
         print(f"reach: {job.meta['analysis']['smooth_percent']}% of the curved top smooth "
               f"({job.meta['analysis']['verdict']}), turned {job.meta['analysis']['rotation_deg']:.0f} deg, "
-              f"{job.meta['analysis'].get('curved_passes', 1)} set(s) of curved layers")
+              f"{job.meta['analysis'].get('curved_passes', 1)} set(s) of curved layers, safety {job.options.safety}")
         if flat:
             failed += check_flat(app, job, fil, work)
             continue
@@ -290,6 +319,8 @@ def main(argv: list[str]) -> int:
             m = re.search(r"nozzle at X(-?[\d.]+) Y(-?[\d.]+) Z(-?[\d.]+)", str(e))
             if m:
                 explain_contact(engine, job, sliced, tuple(float(v) for v in m.groups()))
+            # the whole job (field, Bambu Studio's sliced file ...) for the artifact, to replay
+            shutil.copytree(job.dir, work / "failed" / job.dir.name, dirs_exist_ok=True)
             continue
         res = job.meta["result"]
         with zipfile.ZipFile(out) as z:

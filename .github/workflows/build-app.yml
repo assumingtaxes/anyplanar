@@ -43,11 +43,16 @@ jobs:
       - run: pip install -e .
       - name: Get Bambu Studio
         env: { GH_TOKEN: "${{ github.token }}" }
+        # the newest release with a Linux build: Bambu Lab sometimes publishes the Windows and macOS
+        # ones first (v02.09.02.65 came without one), and a release without it would stop the job
         run: |
           gh release view --repo bambulab/BambuStudio --json tagName,assets --jq '.tagName, (.assets[].name)'
-          name=$(gh release view --repo bambulab/BambuStudio --json assets --jq '[.assets[].name | select(endswith(".AppImage"))] | (map(select(test("ubu24|24[.]04"))) + .)[0]')
-          echo "using $name"
-          gh release download --repo bambulab/BambuStudio --pattern "$name" --dir "$RUNNER_TEMP"
+          read -r tag name < <(gh api 'repos/bambulab/BambuStudio/releases?per_page=15' --jq '
+            [.[] | select((.draft or .prerelease) | not)
+                 | {tag: .tag_name, a: ([.assets[].name | select(endswith(".AppImage"))] | (map(select(test("ubu24|24[.]04"))) + .))}
+                 | select(.a | length > 0)][0] | "\(.tag) \(.a[0])"')
+          echo "using $name from $tag"
+          gh release download "$tag" --repo bambulab/BambuStudio --pattern "$name" --dir "$RUNNER_TEMP"
           cd "$RUNNER_TEMP" && chmod +x "$name" && "./$name" --appimage-extract > /dev/null
           ls squashfs-root | head -20
       - name: System libraries Bambu Studio needs

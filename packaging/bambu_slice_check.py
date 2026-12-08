@@ -29,6 +29,100 @@ import zipfile
 from pathlib import Path
 
 
+def contact_details(lines, head, at, max_slope_deg: float, radius: float = 0.6, res: float = 0.25,
+                    allowance: float = 0.2, near_mm: float = 0.5, tol: float = 0.05) -> None:
+    """What the safety check finds near the deepest contact: for each failing point within ``radius``
+    of it, the printed line its nozzle tip or cone meets, and the printed heights around it. The
+    same rule as safety.check_program, kept apart here because it also tracks which line printed
+    each cell's height."""
+    from dataclasses import replace
+
+    import numpy as np
+
+    from anyplanar import safety as SF
+    from anyplanar.toolpath.ironing import IRONING_FEATURES
+
+    cone_c, _ = replace(head, margin=0.0, cone_margin=0.0).components_split(res)
+    oy, ox, hh = SF._offset_table([c for c in cone_c if c[-1] >= near_mm])
+    tip_tol = tol + 0.75 * res * np.tan(np.radians(min(max_slope_deg, 60.0)))
+    order, ext, ext_i, mod, mod_i = [], {}, {}, {}, {}
+    for i, ln in enumerate(lines):
+        m = ln.move
+        if m is None:
+            continue
+        if m.layer not in ext:
+            order.append(m.layer)
+            ext[m.layer], ext_i[m.layer], mod[m.layer], mod_i[m.layer] = [], [], [], []
+        row = (m.x0, m.y0, m.z0, m.x1, m.y1, m.z1)
+        if m.e > 0 and m.xy_length > 0 and m.feature not in IRONING_FEATURES:
+            ext[m.layer].append(row)
+            ext_i[m.layer].append(i)
+        if ln.modified and not ln.arc and (m.xy_length > 0 or m.z0 != m.z1):
+            mod[m.layer].append(row)
+            mod_i[m.layer].append(i)
+    pts = np.array([r for L in order for r in ext[L] + mod[L]], float)
+    xs, ys = pts[:, [0, 3]].ravel(), pts[:, [1, 4]].ravel()
+    x0, y0 = xs.min() - 2.0, ys.min() - 2.0  # the same grid as the check
+    nx = int(np.ceil((xs.max() - xs.min() + 4.0) / res)) + 1
+    ny = int(np.ceil((ys.max() - ys.min() + 4.0) / res)) + 1
+    H, src = np.zeros((ny, nx)), np.full((ny, nx), -1)
+
+    def cells(px, py):
+        return (np.clip(np.floor((px - x0) / res).astype(int), 0, nx - 1),
+                np.clip(np.floor((py - y0) / res).astype(int), 0, ny - 1))
+
+    def describe(i):
+        m = lines[i].move
+        return (f"line {i} {m.feature} L{m.layer} {m.x0:.2f},{m.y0:.2f},{m.z0:.3f} -> "
+                f"{m.x1:.2f},{m.y1:.2f},{m.z1:.3f}{'' if m.e > 0 else ' travel'}")
+
+    shown = 0
+    for L in order:
+        tip = None
+        if mod[L]:
+            px, py, pz, own = SF._sample_segments(np.array(mod[L], float), res * 0.5)
+            near = np.hypot(px - at[0], py - at[1]) < radius
+            if near.any():
+                px, py, pz, own = px[near], py[near], pz[near], own[near]
+                ix, iy = cells(px, py)
+                tip = (H[iy, ix] - pz, src[iy, ix].copy())
+        if ext[L]:
+            qx, qy, qz, qo = SF._sample_segments(np.array(ext[L], float), res * 0.5)
+            jx, jy = cells(qx, qy)
+            key = jy * nx + jx
+            o = np.lexsort((qz, key))  # by cell, then height: the last of each cell is its highest
+            last = np.r_[key[o][1:] != key[o][:-1], True]
+            k, z, si = key[o][last], qz[o][last], np.array(ext_i[L])[qo][o][last]
+            up = z > H.flat[k]
+            H.flat[k[up]] = z[up]
+            src.flat[k[up]] = si[up]
+        if tip is None:
+            continue
+        iyy = np.clip(iy[:, None] + oy[None, :], 0, ny - 1)
+        ixx = np.clip(ix[:, None] + ox[None, :], 0, nx - 1)
+        over = H[iyy, ixx] - hh[None, :] - pz[:, None]
+        kb = over.argmax(axis=1)
+        deep = over[np.arange(kb.size), kb] - allowance
+        for j in np.argsort(-np.maximum(deep, tip[0] - tip_tol + tol))[:3]:
+            if deep[j] <= tol and tip[0][j] <= tip_tol:
+                continue
+            mover = describe(mod_i[L][own[j]])
+            if tip[0][j] > tip_tol:
+                print(f"TIP  L{L} at X{px[j]:.2f} Y{py[j]:.2f} Z{pz[j]:.3f}: {tip[0][j]:.3f} mm under material "
+                      f"(allowed {tip_tol:.3f}) printed by {describe(tip[1][j]) if tip[1][j] >= 0 else '?'}; moving: {mover}")
+            if deep[j] > tol:
+                a, b = iyy[j, kb[j]], ixx[j, kb[j]]
+                print(f"CONE L{L} at X{px[j]:.2f} Y{py[j]:.2f} Z{pz[j]:.3f}: the cone {hh[kb[j]]:.2f} mm above the tip, "
+                      f"{ox[kb[j]] * res:+.2f},{oy[kb[j]] * res:+.2f} mm away, meets Z{H[a, b]:.3f} printed by "
+                      f"{describe(src[a, b]) if src[a, b] >= 0 else '?'}: {deep[j]:.3f} mm past the allowance; moving: {mover}")
+                if shown == 0:  # the printed heights around it, relative to the tip (rows: +Y up)
+                    print("heights - tip Z, 0.25 mm cells, tip in the middle:")
+                    for r in range(6, -7, -1):
+                        print("  " + " ".join(f"{H[min(max(iy[j] + r, 0), ny - 1), min(max(ix[j] + c, 0), nx - 1)] - pz[j]:+.2f}"
+                                              for c in range(-6, 7)))
+                shown += 1
+
+
 def generated_model(name: str, work: Path) -> Path:
     """A model made here rather than read from data/models. "board": a 30 x 50 x 1 mm board with
     20 sine grooves along X, 1.5 mm apart and 0.5 mm deep, a crest at each end. At X 500 % Y 20 %
@@ -59,7 +153,7 @@ def explain_contact(engine, job, sliced, at) -> None:
     real_check = engine.check_program
 
     def spy(lines, *a, **k):
-        captured["lines"] = lines
+        captured["lines"], captured["head"], captured["kw"] = lines, a[0], k
         return real_check(lines, *a, **k)
 
     engine.check_program = spy
@@ -70,6 +164,8 @@ def explain_contact(engine, job, sliced, at) -> None:
     finally:
         engine.check_program = real_check
     lines = captured.get("lines") or []
+    if lines:
+        contact_details(lines, captured["head"], at, captured["kw"].get("max_slope_deg", 35.0))
     x, y, z = at
 
     def dist(m):

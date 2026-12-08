@@ -373,9 +373,27 @@ def _disk(r: int) -> np.ndarray:
     return xx * xx + yy * yy <= r * r + 0.5
 
 
+def _grow(mask: np.ndarray, r: int) -> np.ndarray:
+    """``binary_dilation(mask, structure=_disk(r))``: the cells within r cells of a set one, a
+    window per row of the disk."""
+    from ..geometry.clearance import _disk_rows, _range_filters
+
+    rows = _disk_rows(r)
+    widths = sorted({hw for _, hw in rows})
+    along = dict(zip(widths, _range_filters(mask.astype(bool), [(-w, w) for w in widths], 1, "max", False)))
+    out = np.zeros(mask.shape, bool)
+    ny = mask.shape[0]
+    for dy, hw in rows:
+        a0, a1 = max(0, -dy), min(ny, ny - dy)
+        if a1 > a0:
+            out[a0:a1] |= along[hw][a0 + dy:a1 + dy]
+    return out
+
+
 def plan_passes(S: np.ndarray, res: float, head, allowance: float, nominal_h: float, h_min: float,
                 h_max: float, max_passes: int = 2, eps: float = 0.05, min_area_mm2: float = 4.0,
-                moat_slope: float = 0.4, depth_ratio: float = 3.0, skin: float = 0.0):
+                moat_slope: float = 0.4, depth_ratio: float = 3.0, skin: float = 0.0,
+                envelope: np.ndarray | None = None):
     """Tops of the curved passes over the upper envelope ``S`` (NaN outside the part).
 
     Returns ``(tops, regions, info)``: ``tops[k]`` is pass ``k+1``'s top over the whole part
@@ -402,11 +420,14 @@ def plan_passes(S: np.ndarray, res: float, head, allowance: float, nominal_h: fl
 
     A third pass would lower the second pass's top again, under the third, where the second's
     layers are already as thin as they may be; :func:`build_field` checks every layer of a plan
-    against the print head and drops passes that don't clear it."""
+    against the print head and drops passes that don't clear it.
+
+    ``envelope``: ``T`` if it is already known (it depends on ``S``, the head and the allowance
+    alone, so :func:`build_field` works it out once for every plan it tries)."""
     from ..geometry.clearance import printable_envelope
 
     valid = np.isfinite(S)
-    T = printable_envelope(S, res, head, allowance)
+    T = printable_envelope(S, res, head, allowance) if envelope is None else envelope.copy()
     tops, regions, info = [T], [valid], []
     cell = res * res
     jmin, jmax = h_min / nominal_h, h_max / nominal_h
@@ -428,7 +449,7 @@ def plan_passes(S: np.ndarray, res: float, head, allowance: float, nominal_h: fl
         floor = min(skin, layers * nominal_h) + jmin * max(layers * nominal_h - skin, 0.0)
         moat = max(depth / depth_ratio, floor)
         reach = int(math.ceil(moat / moat_slope / res)) + 2
-        R = binary_dilation(cap, structure=_disk(reach)) & region & valid
+        R = _grow(cap, reach) & region & valid
         Tn = printable_envelope(np.where(R, S, np.nan), res, head, allowance)
         gained = cap & (S - Tn <= eps)
         if gained.sum() * cell < min_area_mm2:
@@ -452,7 +473,7 @@ def plan_passes(S: np.ndarray, res: float, head, allowance: float, nominal_h: fl
             lost = valid & region & ~R & (prev - carved > 1e-3)
             if not lost.any():
                 break
-            R = R | (binary_dilation(lost, structure=_disk(2)) & region & valid)
+            R = R | (_grow(lost, 2) & region & valid)
             Tn = printable_envelope(np.where(R, S, np.nan), res, head, allowance)
         Tn = np.where(R, np.maximum(np.where(np.isfinite(Tn), Tn, carved), carved), carved)
         tops[-1] = carved
@@ -467,6 +488,34 @@ def plan_passes(S: np.ndarray, res: float, head, allowance: float, nominal_h: fl
     return tops, regions, info
 
 
+class _Warp:
+    """:meth:`ColumnRampField.to_real` over the grid at one slicer height at a time: the knots of
+    every column and the slopes between them are worked out once, as :func:`_piecewise` works them
+    out, instead of again for every layer. A piece no column reaches at that height is skipped."""
+
+    def __init__(self, f: ColumnRampField, X: np.ndarray, Y: np.ndarray):
+        R, S = f._chain(X, Y)
+        self.A, self.B = S, R
+        self.k = []
+        for i in range(len(S) - 1):
+            da = S[i + 1] - S[i]
+            self.k.append(np.where(da > 1e-12, (R[i + 1] - R[i]) / np.where(da > 1e-12, da, 1.0), 0.0))
+        tops = [float(np.max(a)) for a in S]
+        self.top = [np.inf if math.isnan(t) else t for t in tops]
+        self.last = np.maximum.reduce(S)  # above its last knot a column only rises
+
+    def real(self, v: float, sl=(slice(None), slice(None))) -> np.ndarray:
+        """``to_real`` at slicer height ``v`` over the cells ``sl``."""
+        A, B, k = self.A, self.B, self.k
+        out = B[-1][sl] + (v - A[-1][sl])
+        for i in range(len(A) - 2, -1, -1):
+            if v <= self.top[i + 1]:
+                out = np.where(v <= A[i + 1][sl], B[i][sl] + (v - A[i][sl]) * k[i][sl], out)
+        if v <= self.top[0]:
+            out = np.where(v <= A[0][sl], v, out)
+        return out
+
+
 def plan_clearance(f: ColumnRampField, S: np.ndarray, head, allowance: float, z_from: float | None = None) -> dict:
     """Follow the field's layers in the order the slicer prints them (flat slicer layers, bottom
     to top) and measure how far the print head would have to go into what is already printed:
@@ -477,8 +526,12 @@ def plan_clearance(f: ColumnRampField, S: np.ndarray, head, allowance: float, z_
     ``z_from``: first slicer height to check (default: the first pass's top; its own layers lie
     between the flat start and a printable top, so they clear the head by construction).
     Returns ``{"worst_mm": .., "layer_z": .., "at": [x, y]}`` for the worst layer (worst 0 if
-    every layer clears)."""
-    from ..geometry.clearance import _component_filter
+    every layer clears).
+
+    A layer only changes the cells it adds to, and a column past its last knot that has reached
+    the surface never changes again, so each layer is worked out over the cells that still can;
+    :class:`~anyplanar.geometry.clearance.LayerReach` measures the head over it."""
+    from ..geometry.clearance import LayerReach
 
     g = f.target.grid
     X, Y = g.centers()
@@ -488,40 +541,39 @@ def plan_clearance(f: ColumnRampField, S: np.ndarray, head, allowance: float, z_
     z0 = f.z_top_slicer if z_from is None else z_from
     top = float(np.nanmax(f.to_slicer(X[valid], Y[valid], S[valid]))) if valid.any() else z0
     k0 = int(math.floor(z0 / h + 1e-9))
-    below = np.minimum(Sf, f.to_real(X, Y, np.full(X.shape, k0 * h)))
-    comps = head.components(g.res)
-    ny, nx = Sf.shape
     out = {"worst_mm": 0.0, "layer_z": None, "at": None}
+    if not valid.any():
+        return out
+    warp = _Warp(f, X, Y)
+    zr = np.minimum(Sf, warp.real(k0 * h))  # the top of what is printed, layer by layer
+    reach = LayerReach(head, g.res, allowance, S.shape)
+    reach.H[...] = np.where(valid, zr, 0.0)
+    reach.refresh()
+    rows, cols = np.flatnonzero(valid.any(axis=1)), np.flatnonzero(valid.any(axis=0))
+    ur0, ur1, uc0, uc1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1  # the cells that can still rise
     for k in range(k0 + 1, int(math.ceil(top / h - 1e-9)) + 1):
-        zr = np.minimum(Sf, f.to_real(X, Y, np.full(X.shape, k * h)))
-        active = valid & (zr > below + 1e-6)
-        below = zr
-        if not active.any():
-            continue
-        H = np.where(valid, zr, 0.0)
-        zlo, hmax = float(zr[active].min()), float(H.max())
-        rows, cols = np.nonzero(active)
-        r0, r1, c0, c1 = rows.min(), rows.max(), cols.min(), cols.max()
-        need = np.full((r1 - r0 + 1, c1 - c0 + 1), -np.inf)
-        for comp in comps:
-            hc = comp[-1]
-            if hmax - hc - allowance <= zlo:  # can't reach down to anything printed
-                continue
-            if comp[0] == "disk":
-                py = px = int(comp[1])
-            else:
-                px, py = max(abs(comp[1]), abs(comp[2])), max(abs(comp[3]), abs(comp[4]))
-            a0, a1 = max(r0 - py, 0), min(r1 + py, ny - 1)
-            b0, b1 = max(c0 - px, 0), min(c1 + px, nx - 1)
-            fl = _component_filter(H[a0:a1 + 1, b0:b1 + 1], comp, "max", 0.0, reflect=False)
-            np.maximum(need, fl[r0 - a0:r1 - a0 + 1, c0 - b0:c1 - b0 + 1] - hc - allowance, out=need)
-        sub = active[r0:r1 + 1, c0:c1 + 1]
-        v = np.where(sub, need - zr[r0:r1 + 1, c0:c1 + 1], -np.inf)
-        i = int(np.argmax(v))
-        if v.flat[i] > out["worst_mm"]:
-            ri, ci = np.unravel_index(i, v.shape)
-            out = {"worst_mm": float(v.flat[i]), "layer_z": round(k * h, 3),
-                   "at": [round(float(X[r0 + ri, c0 + ci]), 2), round(float(Y[r0 + ri, c0 + ci]), 2)]}
+        v = k * h
+        sl = (slice(ur0, ur1), slice(uc0, uc1))
+        P = warp.real(v, sl)
+        zn = np.minimum(Sf[sl], P)
+        vs = valid[sl]
+        active = vs & (zn > zr[sl] + 1e-6)
+        zr[sl] = zn
+        reach.H[sl] = np.where(vs, zn, 0.0)
+        reach.refresh(ur0, ur1, uc0, uc1)
+        if active.any():
+            ra, ca = np.flatnonzero(active.any(axis=1)), np.flatnonzero(active.any(axis=0))
+            r0, r1, c0, c1 = ur0 + ra[0], ur0 + ra[-1], uc0 + ca[0], uc0 + ca[-1]
+            found = reach.worst(zr, active[ra[0]:ra[-1] + 1, ca[0]:ca[-1] + 1], r0, r1, c0, c1, out["worst_mm"])
+            if found is not None:
+                val, ri, ci = found
+                out = {"worst_mm": val, "layer_z": round(k * h, 3),
+                       "at": [round(float(X[ri, ci]), 2), round(float(Y[ri, ci]), 2)]}
+        live = vs & ~((v > warp.last[sl]) & (P >= Sf[sl]))
+        if not live.any():
+            break
+        lr, lc = np.flatnonzero(live.any(axis=1)), np.flatnonzero(live.any(axis=0))
+        ur0, ur1, uc0, uc1 = ur0 + lr[0], ur0 + lr[-1] + 1, uc0 + lc[0], uc0 + lc[-1] + 1
     return out
 
 
@@ -534,6 +586,10 @@ def build_field(S: HeightField, head, allowance: float, nominal_h: float, h_min:
     A plan with more than one pass is followed layer by layer (:func:`plan_clearance`); if the
     head wouldn't clear what is printed, the last pass is dropped and the rest planned again,
     down to the single pass."""
+    from ..geometry.clearance import printable_envelope
+
+    if plan_kw.get("envelope") is None:  # every plan starts from it
+        plan_kw["envelope"] = printable_envelope(S.z, S.grid.res, head, allowance)
     dropped = None
     while True:
         f = _build_field(S, head, allowance, nominal_h, h_min, h_max, first_layer_h, smooth_sigma_mm,

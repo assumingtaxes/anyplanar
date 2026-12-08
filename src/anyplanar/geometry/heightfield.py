@@ -97,7 +97,7 @@ def rasterize_upper_envelope(mesh: Mesh, res: float = 0.1, grid: Grid | None = N
     i1 = np.clip(np.ceil((np.maximum(np.maximum(ay, by), cy) - ys0) / res), None, grid.ny - 1).astype(np.int64)
     ok &= (j1 >= j0) & (i1 >= i0)
     span = np.maximum(j1 - j0, i1 - i0) + 1
-    k_edges = [1, 2, 4, 8, 16, 32, 64]
+    k_edges = [1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64]
     lo = 0
     for k in k_edges:
         sel = np.nonzero(ok & (span > lo) & (span <= k))[0]

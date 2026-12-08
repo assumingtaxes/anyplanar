@@ -8,6 +8,8 @@ the slope (e.g. data/models/ramp.3mf+smooth+align), "+tpu", "+tpuhf" or "+tpu90"
 Bambu TPU 95A HF or Bambu TPU 90A instead of PLA Basic (with that filament's starting values).
 "+z133.3", "+x80" or "+xyz50" sizes the model as the app's Size does (% along those axes).
 "+flat" makes the app's flat copy to compare instead: the same model sliced the normal way.
+"+rot45" turns it 45 deg on the plate instead of letting the analysis choose. "gen:board"
+instead of a file is a model made here (see generated_model).
 
 Run by the bambu-studio job in .github/workflows/build-app.yml against the latest Bambu Studio
 release. Exits non-zero, printing Bambu Studio's log, if any model fails.
@@ -19,11 +21,128 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
 import zipfile
 from pathlib import Path
+
+
+def contact_details(lines, head, at, max_slope_deg: float, radius: float = 0.6, res: float = 0.25,
+                    allowance: float = 0.2, near_mm: float = 0.5, tol: float = 0.05) -> None:
+    """What the safety check finds near the deepest contact: for each failing point within ``radius``
+    of it, the printed line its nozzle tip or cone meets, and the printed heights around it. The
+    same rule as safety.check_program, kept apart here because it also tracks which line printed
+    each cell's height."""
+    from dataclasses import replace
+
+    import numpy as np
+
+    from anyplanar import safety as SF
+    from anyplanar.toolpath.ironing import IRONING_FEATURES
+
+    cone_c, _ = replace(head, margin=0.0, cone_margin=0.0).components_split(res)
+    oy, ox, hh = SF._offset_table([c for c in cone_c if c[-1] >= near_mm])
+    tip_tol = tol + 0.75 * res * np.tan(np.radians(min(max_slope_deg, 60.0)))
+    order, ext, ext_i, mod, mod_i = [], {}, {}, {}, {}
+    for i, ln in enumerate(lines):
+        m = ln.move
+        if m is None:
+            continue
+        if m.layer not in ext:
+            order.append(m.layer)
+            ext[m.layer], ext_i[m.layer], mod[m.layer], mod_i[m.layer] = [], [], [], []
+        row = (m.x0, m.y0, m.z0, m.x1, m.y1, m.z1)
+        if m.e > 0 and m.xy_length > 0 and m.feature not in IRONING_FEATURES:
+            ext[m.layer].append(row)
+            ext_i[m.layer].append(i)
+        if ln.modified and not ln.arc and (m.xy_length > 0 or m.z0 != m.z1):
+            mod[m.layer].append(row)
+            mod_i[m.layer].append(i)
+    pts = np.array([r for L in order for r in ext[L] + mod[L]], float)
+    xs, ys = pts[:, [0, 3]].ravel(), pts[:, [1, 4]].ravel()
+    x0, y0 = xs.min() - 2.0, ys.min() - 2.0  # the same grid as the check
+    nx = int(np.ceil((xs.max() - xs.min() + 4.0) / res)) + 1
+    ny = int(np.ceil((ys.max() - ys.min() + 4.0) / res)) + 1
+    H, src = np.zeros((ny, nx)), np.full((ny, nx), -1)
+
+    def cells(px, py):
+        return (np.clip(np.floor((px - x0) / res).astype(int), 0, nx - 1),
+                np.clip(np.floor((py - y0) / res).astype(int), 0, ny - 1))
+
+    def describe(i):
+        m = lines[i].move
+        return (f"line {i} {m.feature} L{m.layer} {m.x0:.2f},{m.y0:.2f},{m.z0:.3f} -> "
+                f"{m.x1:.2f},{m.y1:.2f},{m.z1:.3f}{'' if m.e > 0 else ' travel'}")
+
+    shown = 0
+    for L in order:
+        tip = None
+        if mod[L]:
+            px, py, pz, own = SF._sample_segments(np.array(mod[L], float), res * 0.5)
+            near = np.hypot(px - at[0], py - at[1]) < radius
+            if near.any():
+                px, py, pz, own = px[near], py[near], pz[near], own[near]
+                ix, iy = cells(px, py)
+                tip = (H[iy, ix] - pz, src[iy, ix].copy())
+        if ext[L]:
+            qx, qy, qz, qo = SF._sample_segments(np.array(ext[L], float), res * 0.5)
+            jx, jy = cells(qx, qy)
+            key = jy * nx + jx
+            o = np.lexsort((qz, key))  # by cell, then height: the last of each cell is its highest
+            last = np.r_[key[o][1:] != key[o][:-1], True]
+            k, z, si = key[o][last], qz[o][last], np.array(ext_i[L])[qo][o][last]
+            up = z > H.flat[k]
+            H.flat[k[up]] = z[up]
+            src.flat[k[up]] = si[up]
+        if tip is None:
+            continue
+        iyy = np.clip(iy[:, None] + oy[None, :], 0, ny - 1)
+        ixx = np.clip(ix[:, None] + ox[None, :], 0, nx - 1)
+        over = H[iyy, ixx] - hh[None, :] - pz[:, None]
+        kb = over.argmax(axis=1)
+        deep = over[np.arange(kb.size), kb] - allowance
+        for j in np.argsort(-np.maximum(deep, tip[0] - tip_tol + tol))[:3]:
+            if deep[j] <= tol and tip[0][j] <= tip_tol:
+                continue
+            mover = describe(mod_i[L][own[j]])
+            if tip[0][j] > tip_tol:
+                print(f"TIP  L{L} at X{px[j]:.2f} Y{py[j]:.2f} Z{pz[j]:.3f}: {tip[0][j]:.3f} mm under material "
+                      f"(allowed {tip_tol:.3f}) printed by {describe(tip[1][j]) if tip[1][j] >= 0 else '?'}; moving: {mover}")
+            if deep[j] > tol:
+                a, b = iyy[j, kb[j]], ixx[j, kb[j]]
+                print(f"CONE L{L} at X{px[j]:.2f} Y{py[j]:.2f} Z{pz[j]:.3f}: the cone {hh[kb[j]]:.2f} mm above the tip, "
+                      f"{ox[kb[j]] * res:+.2f},{oy[kb[j]] * res:+.2f} mm away, meets Z{H[a, b]:.3f} printed by "
+                      f"{describe(src[a, b]) if src[a, b] >= 0 else '?'}: {deep[j]:.3f} mm past the allowance; moving: {mover}")
+                if shown == 0:  # the printed heights around it, relative to the tip (rows: +Y up)
+                    print("heights - tip Z, 0.25 mm cells, tip in the middle:")
+                    for r in range(6, -7, -1):
+                        print("  " + " ".join(f"{H[min(max(iy[j] + r, 0), ny - 1), min(max(ix[j] + c, 0), nx - 1)] - pz[j]:+.2f}"
+                                              for c in range(-6, 7)))
+                shown += 1
+
+
+def generated_model(name: str, work: Path) -> Path:
+    """A model made here rather than read from data/models. "board": a 30 x 50 x 1 mm board with
+    20 sine grooves along X, 1.5 mm apart and 0.5 mm deep, a crest at each end. At X 500 % Y 20 %
+    Z 300 % it is a 150 x 10 x 3 mm strip with flanks up to 32 deg: a board like it passed the
+    safety check with the stand-in slicer but failed it with Bambu Studio's toolpaths (0.1.13)."""
+    import numpy as np
+
+    from anyplanar import testmodels
+    from anyplanar.io.threemf import save_3mf
+
+    if name != "board":
+        raise SystemExit(f"no generated model called {name!r}")
+    length, width = 30.0, 50.0
+    mesh = testmodels.heightfield_solid(lambda u, v: (u * length, (v - 0.5) * width),
+                                        lambda x, y: 0.75 + 0.25 * np.cos(2 * math.pi * x / 1.5),
+                                        480, 8, name)
+    out = work / "models" / f"{name}.3mf"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    save_3mf(out, mesh)
+    return out
 
 
 def explain_contact(engine, job, sliced, at) -> None:
@@ -34,7 +153,7 @@ def explain_contact(engine, job, sliced, at) -> None:
     real_check = engine.check_program
 
     def spy(lines, *a, **k):
-        captured["lines"] = lines
+        captured["lines"], captured["head"], captured["kw"] = lines, a[0], k
         return real_check(lines, *a, **k)
 
     engine.check_program = spy
@@ -45,6 +164,8 @@ def explain_contact(engine, job, sliced, at) -> None:
     finally:
         engine.check_program = real_check
     lines = captured.get("lines") or []
+    if lines:
+        contact_details(lines, captured["head"], at, captured["kw"].get("max_slope_deg", 35.0))
     x, y, z = at
 
     def dist(m):
@@ -157,9 +278,9 @@ def check_flat(app, job, fil: dict, work: Path) -> int:
         sliced = bs.slice_model(app, model, job.dir / "flat", job.options, prepared=prepared, flat=True)
     except bs.SliceError as e:
         print(f"FAILED to slice the flat copy: {e}")
-        print("command:", (job.dir / "flat" / "slice_command.txt").read_text())
+        print("command:", (job.dir / "flat" / "slice_command.txt").read_text(encoding="utf-8"))
         print("--- Bambu Studio log ---")
-        print((job.dir / "flat" / "slice_log.txt").read_text(errors="replace")[-6000:])
+        print((job.dir / "flat" / "slice_log.txt").read_text(encoding="utf-8", errors="replace")[-6000:])
         return 1
     out = engine.finish_flat(job, sliced, work / "out")
     objects, gcode, ps = 0, "", {}
@@ -229,7 +350,8 @@ def main(argv: list[str]) -> int:
         "data/models/ramp.3mf+smooth+align", "data/models/rim.3mf+smooth", "data/models/slope_steps.3mf+grip",
         "data/models/ramp.3mf+smooth+tpu", "data/models/dome.3mf+smooth+tpuhf", "data/models/wave.3mf+smooth+tpu90",
         "data/models/ramp.3mf+flat", "data/models/slope_steps.3mf+flat+smooth+tpu",
-        "data/models/corrugated.3mf+smooth+tpuhf", "data/models/corrugated.3mf+smooth+tpuhf+z133.3"]
+        "data/models/corrugated.3mf+smooth+tpuhf", "data/models/corrugated.3mf+smooth+tpuhf+z133.3",
+        "gen:board+smooth+tpu+x500+y20+z300+rot45", "gen:board+smooth+tpuhf+x500+y20+z300+rot45"]
     work = Path(os.environ.get("ANYPLANAR_CHECK_DIR") or tempfile.mkdtemp(prefix="anyplanar-bbs-"))
     os.environ["ANYPLANAR_HOME"] = str(work / "home")
     os.environ["ANYPLANAR_OUTPUT"] = str(work / "out")
@@ -256,9 +378,12 @@ def main(argv: list[str]) -> int:
         print(f"\n=== {path} ({plate}, {fil['label']}, ironing {iron}"
               f"{', top lines down the slope' if align else ''}{', FLAT COPY to compare' if flat else ''}"
               f"{', size ' + ' '.join(f'{k[6]}{v:g}%' for k, v in size.items()) if size else ''})", flush=True)
-        job = engine.Job.create(Path(path))
+        job = engine.Job.create(generated_model(path[4:], work) if path.startswith("gen:") else Path(path))
         opts = engine.filament_option_defaults(fid)
         opts.update(plate_type=plate, ironing=iron, align_top_lines=align, filament=fid, **size)
+        rot = next((float(f[3:]) for f in flags if re.fullmatch(r"rot\d+(?:\.\d+)?", f)), None)
+        if rot is not None:
+            opts.update(rotation_deg=rot)
         engine.analyze(job, engine.Options.from_dict(opts))
         if size:
             print(f"size: {job.meta['analysis']['model_size_mm']} mm (the file: {job.meta['size_mm']} mm), "
@@ -266,7 +391,7 @@ def main(argv: list[str]) -> int:
                   f"top relief {job.meta['analysis']['top_relief_mm']} mm")
         print(f"reach: {job.meta['analysis']['smooth_percent']}% of the curved top smooth "
               f"({job.meta['analysis']['verdict']}), turned {job.meta['analysis']['rotation_deg']:.0f} deg, "
-              f"{job.meta['analysis'].get('curved_passes', 1)} set(s) of curved layers")
+              f"{job.meta['analysis'].get('curved_passes', 1)} set(s) of curved layers, safety {job.options.safety}")
         if flat:
             failed += check_flat(app, job, fil, work)
             continue
@@ -277,9 +402,9 @@ def main(argv: list[str]) -> int:
         except bs.SliceError as e:
             failed += 1
             print(f"FAILED to slice: {e}")
-            print("command:", (job.dir / "slice_command.txt").read_text())
+            print("command:", (job.dir / "slice_command.txt").read_text(encoding="utf-8"))
             print("--- Bambu Studio log ---")
-            print((job.dir / "slice_log.txt").read_text(errors="replace")[-6000:])
+            print((job.dir / "slice_log.txt").read_text(encoding="utf-8", errors="replace")[-6000:])
             continue
         print(f"sliced in {time.time() - t0:.0f} s -> {sliced.name}")
         try:
@@ -290,6 +415,8 @@ def main(argv: list[str]) -> int:
             m = re.search(r"nozzle at X(-?[\d.]+) Y(-?[\d.]+) Z(-?[\d.]+)", str(e))
             if m:
                 explain_contact(engine, job, sliced, tuple(float(v) for v in m.groups()))
+            # the whole job (field, Bambu Studio's sliced file ...) for the artifact, to replay
+            shutil.copytree(job.dir, work / "failed" / job.dir.name, dirs_exist_ok=True)
             continue
         res = job.meta["result"]
         with zipfile.ZipFile(out) as z:
@@ -358,7 +485,7 @@ def main(argv: list[str]) -> int:
         top_log = job.dir / "top_lines.txt"
         print(f"top shell layers: {prep.get('top_shell_layers')}; fall line {prep.get('fall_line')}; "
               f"fill direction {prep.get('infill_direction')}; "
-              f"{top_log.read_text().strip() if top_log.exists() else 'top lines not turned'}; "
+              f"{top_log.read_text(encoding='utf-8').strip() if top_log.exists() else 'top lines not turned'}; "
               f"finished top lines vs fall line: {res.get('top_lines_vs_fall_line_deg')} deg")
         if align:
             print(f"top lines: {top_line_travel(job, gcode)}")

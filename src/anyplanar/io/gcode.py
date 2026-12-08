@@ -11,6 +11,11 @@ Recognised slicer annotations (Bambu Studio / OrcaSlicer / PrusaSlicer):
     ``; FEATURE: Outer wall``          (Bambu/Orca)    ``;TYPE:External perimeter`` (Prusa)
     ``; CHANGE_LAYER``                 (Bambu/Orca)    ``;LAYER_CHANGE``            (Prusa/Orca)
     ``; Z_HEIGHT: 0.4`` ``;Z:0.4``     ``; LAYER_HEIGHT: 0.2`` ``;HEIGHT:0.2``
+
+A move belongs to the layer it is made at: a layer starts at the first move after its marker
+that extrudes or changes Z. Bambu Studio writes ``; CHANGE_LAYER`` (and the new Z_HEIGHT and
+LAYER_HEIGHT) first, then wipes back along the layer it has just finished, at that layer's
+height, and only then lifts to the new one; the wipe belongs to the finished layer.
 """
 
 from __future__ import annotations
@@ -81,6 +86,17 @@ class _State:
     layer: int = -1
     layer_z: float = math.nan
     layer_height: float = math.nan
+    # layer markers read whose layer hasn't started yet (see the module notes), and its Z and height
+    ahead: int = 0
+    ahead_z: float = math.nan
+    ahead_height: float = math.nan
+
+
+def _number(comment: str) -> float | None:
+    try:
+        return float(comment.split(":", 1)[1])
+    except ValueError:
+        return None
 
 
 def _words(code: str) -> dict[str, float]:
@@ -126,17 +142,21 @@ def parse(text: str | Iterable[str], linearize_arcs: bool = True) -> list[Line]:
             if up.startswith("FEATURE:") or up.startswith("TYPE:"):
                 st.feature = c.split(":", 1)[1].strip()
             elif up in ("CHANGE_LAYER", "LAYER_CHANGE"):
-                st.layer += 1
+                if not st.ahead:
+                    st.ahead_z, st.ahead_height = st.layer_z, st.layer_height
+                st.ahead += 1
             elif up.startswith("Z_HEIGHT:") or (up.startswith("Z:") and len(up) > 2):
-                try:
-                    st.layer_z = float(c.split(":", 1)[1])
-                except ValueError:
-                    pass
+                if (v := _number(c)) is not None:
+                    if st.ahead:
+                        st.ahead_z = v
+                    else:
+                        st.layer_z = v
             elif up.startswith("LAYER_HEIGHT:") or up.startswith("HEIGHT:"):
-                try:
-                    st.layer_height = float(c.split(":", 1)[1])
-                except ValueError:
-                    pass
+                if (v := _number(c)) is not None:
+                    if st.ahead:
+                        st.ahead_height = v
+                    else:
+                        st.layer_height = v
             out.append(Line(raw))
             continue
         if not code:
@@ -174,6 +194,9 @@ def parse(text: str | Iterable[str], linearize_arcs: bool = True) -> list[Line]:
                 st.e_abs = w["E"] if st.abs_e else st.e_abs + w["E"]
             else:
                 de = 0.0
+            if st.ahead and (de > 0 or nz != st.z):  # the new layer starts here
+                st.layer += st.ahead
+                st.layer_z, st.layer_height, st.ahead = st.ahead_z, st.ahead_height, 0
             base = dict(
                 f=st.f, feature=st.feature, layer=st.layer, layer_z=st.layer_z,
                 layer_height=st.layer_height, f_explicit="F" in w,

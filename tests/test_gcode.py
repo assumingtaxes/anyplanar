@@ -32,6 +32,44 @@ def test_parse_features_layers_and_relative_e():
     assert abs(arc[-1].x1 - 30) < 1e-9 and abs(arc[-1].y1 - 20) < 1e-9
 
 
+def test_a_layer_starts_at_its_first_move_that_extrudes_or_changes_z():
+    # Bambu Studio writes its layer marker, then wipes back along the layer it has just finished,
+    # at that layer's height, then lifts: the wipe and the retraction belong to the finished layer
+    bambu = """G90
+M83
+; CHANGE_LAYER
+; Z_HEIGHT: 0.2
+; LAYER_HEIGHT: 0.2
+G1 X10 Y10 Z0.2 F12000
+G1 X20 Y10 E0.5 F3000
+; CHANGE_LAYER
+; Z_HEIGHT: 0.4
+; LAYER_HEIGHT: 0.2
+; WIPE_START
+G1 F24000
+G1 X18 Y10 E-.3
+; WIPE_END
+G1 E-.04 F1800
+M73 L2
+G1 Z0.8 F30000
+G1 X10 Y20 Z0.8
+G1 Z0.4
+G1 E.34 F1800
+G1 X20 Y20 E0.5 F3000
+"""
+    mv = list(G.moves(G.parse(bambu)))
+    wipe = [m for m in mv if m.e < 0]
+    assert len(wipe) == 2 and all(m.layer == 0 and m.layer_z == 0.2 for m in wipe)
+    lift = next(m for m in mv if m.z1 > m.z0 and m.z0 > 0)
+    assert lift.layer == 1 and lift.layer_z == 0.4 and lift.layer_height == 0.2
+    assert [m.layer for m in mv if m.e > 0] == [0, 1, 1]
+    # PrusaSlicer: the marker, then straight up to the new layer; two markers with nothing in
+    # between still count as two layers
+    prusa = "G90\nM83\n;LAYER_CHANGE\n;Z:0.2\nG1 Z0.2\n;LAYER_CHANGE\n;LAYER_CHANGE\n;Z:0.6\n;HEIGHT:0.4\nG1 Z0.6\n"
+    mv = list(G.moves(G.parse(prusa)))
+    assert [(m.layer, m.layer_z) for m in mv] == [(0, 0.2), (2, 0.6)] and mv[1].layer_height == 0.4
+
+
 def test_emit_unmodified_is_identity():
     # slicer arcs are cut into pieces for processing but written back as the slicer wrote them
     assert G.emit(G.parse(SAMPLE)) == SAMPLE

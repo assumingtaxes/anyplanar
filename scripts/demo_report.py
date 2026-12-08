@@ -195,7 +195,7 @@ def main():
     fig_stairstep(head)
     clean = {k: {kk: vv for kk, vv in v.items() if kk != "_arrays"} for k, v in results.items()}
     (IMG / "demo_results.json").write_text(json.dumps({"parts": clean, "rotation_clamped_volume_mm3": rot,
-                                                       "grid_res_mm": RES, "layer_h_mm": H}, indent=2) + "\n")
+                                                       "grid_res_mm": RES, "layer_h_mm": H}, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

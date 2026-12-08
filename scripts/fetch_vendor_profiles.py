@@ -128,10 +128,10 @@ def main(argv=None) -> int:
     leaves.update({f"filament_{fid}": leaf for fid, leaf in OTHER_FILAMENTS.items()})
     for kind, leaf in leaves.items():
         flat = flatten(leaf, by_name)
-        (flat_dir / f"{kind}.json").write_text(json.dumps(flat, indent=2, ensure_ascii=False) + "\n")
+        (flat_dir / f"{kind}.json").write_text(json.dumps(flat, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"flattened {kind}: {leaf} ({len(flat)} keys)")
     (out_dir / "SOURCE.txt").write_text(f"https://github.com/bambulab/BambuStudio  ref={args.ref}\n"
-                                    "path: resources/profiles/BBL/\n")
+                                    "path: resources/profiles/BBL/\n", encoding="utf-8")
     return 0
 
 

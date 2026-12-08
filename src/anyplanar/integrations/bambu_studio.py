@@ -130,7 +130,7 @@ def find_slicers(configured: str | None = None, include_prusa: bool = False) -> 
 # profiles
 # ----------------------------------------------------------------------------------------------
 def _vendor(kind: str) -> dict:
-    return json.loads((paths.data_dir() / "vendor" / "bambustudio" / "flattened" / f"{kind}.json").read_text())
+    return json.loads((paths.data_dir() / "vendor" / "bambustudio" / "flattened" / f"{kind}.json").read_text(encoding="utf-8"))
 
 
 def _filament_profile(options) -> dict:
@@ -138,7 +138,7 @@ def _filament_profile(options) -> dict:
     from ..engine import filament
 
     spec = filament(getattr(options, "filament", None))
-    return json.loads((paths.data_dir() / "vendor" / "bambustudio" / "flattened" / spec["vendor_file"]).read_text())
+    return json.loads((paths.data_dir() / "vendor" / "bambustudio" / "flattened" / spec["vendor_file"]).read_text(encoding="utf-8"))
 
 
 def vendor_top_shell_layers() -> int:
@@ -201,7 +201,7 @@ def write_profiles(folder: Path, options, prepared: dict | None = None,
     out = []
     for name, data in (("machine", machine), ("process", process), ("filament", fil)):
         p = folder / f"{name}.json"
-        p.write_text(json.dumps(data, indent=1))
+        p.write_text(json.dumps(data, indent=1), encoding="utf-8")
         out.append(p)
     return out[0], out[1], out[2]
 
@@ -366,12 +366,12 @@ def slice_model(app: SlicerApp, model: Path, workdir: Path, options, progress=No
     got = top_line_direction(out)
     log = workdir / "top_lines.txt"
     if got is None or got[1] < 0.9 or angle_between(got[0], want) <= 10.0:
-        log.write_text(f"wanted {want:.1f} deg, sliced {got and round(got[0], 1)} deg (coherence {got and round(got[1], 2)})\n")
+        log.write_text(f"wanted {want:.1f} deg, sliced {got and round(got[0], 1)} deg (coherence {got and round(got[1], 2)})\n", encoding="utf-8")
         return out
     first = float(prepared["infill_direction"])
     prepared["infill_direction"] = round((first + want - got[0]) % 180.0, 1)
     log.write_text(f"wanted {want:.1f} deg, sliced {got[0]:.1f} deg with fill direction {first:g}; "
-                   f"slicing again with {prepared['infill_direction']:g}\n")
+                   f"slicing again with {prepared['infill_direction']:g}\n", encoding="utf-8")
     return _slice_once(app, model, workdir, options, progress, timeout, prepared)
 
 
@@ -388,7 +388,7 @@ def _slice_once(app, model, workdir, options, progress, timeout, prepared, flat=
                              filament=filament(getattr(options, "filament", None)),
                              supports=bool(getattr(options, "supports", False)),
                              infill_percent=getattr(options, "infill_percent", None))
-    (workdir / "slice_command.txt").write_text(" ".join(shlex.quote(c) for c in cmd))
+    (workdir / "slice_command.txt").write_text(" ".join(shlex.quote(c) for c in cmd), encoding="utf-8")
     log = open(workdir / "slice_log.txt", "w", encoding="utf-8", errors="replace")
     t0 = time.time()
     try:
@@ -411,12 +411,12 @@ def _slice_once(app, model, workdir, options, progress, timeout, prepared, flat=
     detail = ""
     if result.exists():
         try:
-            r = json.loads(result.read_text())
+            r = json.loads(result.read_text(encoding="utf-8"))
             detail = r.get("error_string") or r.get("message") or ""
         except (ValueError, OSError):
             pass
     if proc.returncode != 0 or not out.exists():
-        log_text = (workdir / "slice_log.txt").read_text(errors="replace")
+        log_text = (workdir / "slice_log.txt").read_text(encoding="utf-8", errors="replace")
         raise SliceError(describe_failure(app.label, proc.returncode, log_text, detail))
     return out
 

@@ -13,7 +13,7 @@ KEYS = {
     "time_lapse_gcode": "p1s_0.4_time_lapse.gcode.tpl",
 }
 
-machine = json.loads((ROOT / "data/vendor/bambustudio/flattened/machine.json").read_text())
+machine = json.loads((ROOT / "data/vendor/bambustudio/flattened/machine.json").read_text(encoding="utf-8"))
 out = ROOT / "data" / "gcode"
 out.mkdir(parents=True, exist_ok=True)
 for key, fn in KEYS.items():
@@ -23,5 +23,5 @@ for key, fn in KEYS.items():
            ";   python scripts/fetch_vendor_profiles.py && python scripts/extract_gcode_templates.py\n"
            "; Placeholders ([x], {x}, {if}) are Bambu/Orca template syntax, filled by the slicer. anyplanar normally\n"
            "; keeps the already-filled copy from a sliced .gcode.3mf; this file is reference data.\n")
-    (out / fn).write_text(hdr + txt + ("" if txt.endswith("\n") else "\n"))
+    (out / fn).write_text(hdr + txt + ("" if txt.endswith("\n") else "\n"), encoding="utf-8")
     print(fn, len(txt))

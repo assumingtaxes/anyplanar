@@ -143,6 +143,11 @@ class Options:
 
 
 IRONING_MODES = ("off", "grip", "smooth")
+# the curved layers count as reaching the top where they end at most this far under it: from here
+# on edge polishing lifts the top's lines (zaa.min_z_offset_mm). The smooth % and the 3D view's
+# orange both use it (up to 0.1.13 the view used 0.08 mm, so a top 0.05 to 0.08 mm out of reach
+# counted against the smooth % but showed green)
+REACH_TOL_MM = 0.05
 # allowed ranges of the number settings (the app's sliders use the same)
 OPTION_RANGES = {"top_skin_mm": (0.4, 3.0), "iron_spacing_mm": (0.05, 0.3), "iron_flow_percent": (0.0, 30.0),
                  "iron_speed_mm_s": (5.0, 60.0), "iron_press_mm": (0.0, 0.15), "iron_cool_min": (0.0, 20.0),
@@ -154,7 +159,7 @@ MODEL_OPTION_KEYS = ("rotation_deg",) + SCALE_KEYS
 
 
 def defaults() -> dict:
-    return json.loads((paths.data_dir() / "process" / "nonplanar_defaults.json").read_text())
+    return json.loads((paths.data_dir() / "process" / "nonplanar_defaults.json").read_text(encoding="utf-8"))
 
 
 FILAMENT_ORDER = ("bambu_pla_basic", "generic_tpu", "bambu_tpu_95a_hf", "bambu_tpu_90a")
@@ -167,7 +172,7 @@ FILAMENT_OPTION_KEYS = ("ironing", "iron_spacing_mm", "iron_flow_percent", "iron
 def filaments() -> dict[str, dict]:
     """The filaments the app offers, PLA first: id -> spec (data/filaments/<id>.json)."""
     folder = paths.data_dir() / "filaments"
-    found = {p.stem: json.loads(p.read_text()) for p in folder.glob("*.json")}
+    found = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in folder.glob("*.json")}
     order = {k: i for i, k in enumerate(FILAMENT_ORDER)}
     return dict(sorted(found.items(), key=lambda kv: (order.get(kv[0], len(order)), kv[0])))
 
@@ -282,7 +287,7 @@ def _fmt_time(seconds: float) -> str:
 class Job:
     def __init__(self, folder: Path):
         self.dir = Path(folder)
-        self.meta: dict = json.loads((self.dir / "job.json").read_text()) if (self.dir / "job.json").exists() else {}
+        self.meta: dict = json.loads((self.dir / "job.json").read_text(encoding="utf-8")) if (self.dir / "job.json").exists() else {}
 
     # --- lifecycle ----------------------------------------------------------------------------
     @classmethod
@@ -324,7 +329,7 @@ class Job:
 
     def save(self) -> None:
         tmp = self.dir / "job.json.tmp"
-        tmp.write_text(json.dumps(self.meta, indent=2, default=float))
+        tmp.write_text(json.dumps(self.meta, indent=2, default=float), encoding="utf-8")
         tmp.replace(self.dir / "job.json")
 
     @property
@@ -408,7 +413,7 @@ def analyze(job: Job, options: Options | None = None, progress: Progress = _noop
     clamp = np.where(valid, hf.z - T, np.nan)
     slope = hf.slope_deg()
     curved = valid & (np.nan_to_num(slope) > 0.75)
-    reach = valid & (np.nan_to_num(clamp) <= 0.05)
+    reach = valid & (np.nan_to_num(clamp) <= REACH_TOL_MM)
     cell = ANALYSIS_RES ** 2
     curved_area = float(curved.sum() * cell)
     smooth_curved = float((curved & reach).sum() * cell)
@@ -485,7 +490,7 @@ def preview(job: Job) -> dict:
     top = (n[:, 2] > 0.05) & np.isfinite(s_at) & (np.abs(np.nan_to_num(s_at, nan=-1e9) - c[:, 2]) < 0.4)
     cls = np.zeros(len(tri), np.uint8)
     cls[top] = 1
-    cls[top & (np.nan_to_num(cl_at) > 0.08)] = 2
+    cls[top & (np.nan_to_num(cl_at) > REACH_TOL_MM)] = 2  # the same areas the smooth % leaves out
     return {"positions": _b64(mesh.vertices.astype(np.float32)), "indices": _b64(mesh.faces.astype(np.uint32)),
             "classes": _b64(cls), "bounds": mesh.bounds.round(3).tolist(), "plate": list(PLATE_SIZE)}
 

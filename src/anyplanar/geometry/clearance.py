@@ -159,7 +159,7 @@ class ToolheadModel:
 
     @classmethod
     def load(cls, path: str | Path) -> "ToolheadModel":
-        d = json.loads(Path(path).read_text())
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
         boxes = tuple(Box(b["name"], b["x"][0], b["x"][1], b["y"][0], b["y"][1], b["z"]) for b in d.get("boxes", []))
         return cls(d["id"], d["nozzle"]["tip_flat_radius_mm"], tuple(map(tuple, d["nozzle"]["cone_mm"])), boxes,
                    d.get("collision_margin_mm", 0.3), d.get("max_relevant_height_mm", 20.0), meta=d,

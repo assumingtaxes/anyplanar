@@ -32,7 +32,7 @@ DATA = ROOT / "data"
 
 
 def _load_defaults() -> dict:
-    return json.loads((DATA / "process" / "nonplanar_defaults.json").read_text())
+    return json.loads((DATA / "process" / "nonplanar_defaults.json").read_text(encoding="utf-8"))
 
 
 def _head(path: str | None) -> ToolheadModel:
@@ -80,7 +80,7 @@ def cmd_plan(a) -> int:
     save_3mf(out / "warped.3mf", warped)
     field.save(out / "field.npz")
     (out / "plan.json").write_text(json.dumps({"field": field.report, "slicer_overrides":
-                                               d["slicer_overrides_for_warped_slice"]}, indent=2) + "\n")
+                                               d["slicer_overrides_for_warped_slice"]}, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(field.report, indent=2))
     if not field.report["feasible"]:
         print("WARNING: layer thickness bounds could not be met; see plan.json", file=sys.stderr)
@@ -92,15 +92,15 @@ def cmd_unwarp(a) -> int:
     d = _load_defaults()
     field = ColumnRampField.load(a.field)
     src = Path(a.sliced)
-    text = bambu.read_plate_gcode(src) if src.suffix == ".3mf" else src.read_text()
+    text = bambu.read_plate_gcode(src) if src.suffix == ".3mf" else src.read_text(encoding="utf-8", errors="replace")
     lines = unwarp_gcode(G.parse(text), field, max_seg=d["unwarp_max_segment_mm"])
-    fil = json.loads((DATA / "filaments" / f"{a.filament}.json").read_text())
+    fil = json.loads((DATA / "filaments" / f"{a.filament}.json").read_text(encoding="utf-8"))
     lines = limit_program(lines, vz_max=d["speeds_mm_s"]["z_max"], max_vol_speed=fil["max_volumetric_speed_mm3_s"])
     out_text = G.emit(lines)
     if src.suffix == ".3mf":
         bambu.write_gcode_3mf(src, out_text, a.output)
     else:
-        Path(a.output).write_text(out_text)
+        Path(a.output).write_text(out_text, encoding="utf-8")
     print(f"wrote {a.output}")
     return 0
 

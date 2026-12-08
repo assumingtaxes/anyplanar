@@ -141,6 +141,24 @@ def test_a_size_too_big_for_the_printer_says_so(server):
     assert j["options"]["scale_x_percent"] == 100 and j["analysis"]["model_size_mm"] == [50.0, 30.0, 3.6]
 
 
+def test_the_3d_view_marks_orange_what_the_smooth_percent_leaves_out(server):
+    # 1.2 mm deep waves (37 deg) are too steep in places even turned: about half is out of reach.
+    # Up to 0.1.13 the view coloured only what was more than 0.08 mm out (the smooth % counts from
+    # 0.05 mm), so a top 0.05 to 0.08 mm out showed green while the ring said it wasn't smooth
+    _, job = call(server, "/api/samples/corrugated", "POST")
+    task = wait(server, call(server, f"/api/jobs/{job['id']}/analyze", "POST", {"scale_z_percent": 200})[1])
+    assert task["state"] == "done", task
+    smooth = task["result"]["analysis"]["smooth_percent"]
+    assert 40 <= smooth <= 70
+    _, prev = call(server, f"/api/jobs/{job['id']}/preview")
+    pos = np.frombuffer(base64.b64decode(prev["positions"]), np.float32).reshape(-1, 3)
+    tri = pos[np.frombuffer(base64.b64decode(prev["indices"]), np.uint32).reshape(-1, 3)]
+    cls = np.frombuffer(base64.b64decode(prev["classes"]), np.uint8)
+    area = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    orange = 100 * area[cls == 2].sum() / area[cls > 0].sum()
+    assert abs(orange - (100 - smooth)) < 8, (orange, smooth)
+
+
 def test_the_last_settings_carry_over_to_the_next_model(server):
     # a test series: tweak the ironing on one print, and the next model starts from the tweaks
     _, a = call(server, "/api/samples/ramp", "POST")
@@ -225,7 +243,7 @@ def test_flat_copy_to_compare(server, tmp_path):
     j = task["result"]["job"]
     assert j["flat_file"] == "Ramp_flat.gcode" and j["flat_current"] and j["status"] == "analyzed"
     out = tmp_path / "out" / "Ramp_flat.gcode"
-    moves = [ln.move for ln in G.parse(out.read_text()) if ln.move is not None]
+    moves = [ln.move for ln in G.parse(out.read_text(encoding="utf-8")) if ln.move is not None]
     printing = [m for m in moves if m.e > 0 and m.xy_length > 0]
     assert printing and all(abs(m.z1 - m.z0) < 1e-6 for m in printing)  # every layer flat
     tops = sorted({round(m.z1, 3) for m in printing})
@@ -256,7 +274,7 @@ def test_second_launch_hands_over_to_the_open_window(server, tmp_path):
     focused = []
     server.on_focus = focused.append
     f = launcher._instance_file()
-    f.write_text(json.dumps({"pid": 0, "port": server.port, "token": server.token}))
+    f.write_text(json.dumps({"pid": 0, "port": server.port, "token": server.token}), encoding="utf-8")
     assert launcher._hand_over(None) and focused == [None]
     model = next(p for p in (paths.data_dir() / "models").rglob("*") if p.suffix.lower() in (".stl", ".3mf"))
     assert launcher._hand_over(str(model))
@@ -265,14 +283,14 @@ def test_second_launch_hands_over_to_the_open_window(server, tmp_path):
     server.on_focus = None
     assert not launcher._hand_over(None)
     server.on_focus = focused.append
-    f.write_text(json.dumps({"pid": 0, "port": server.port, "token": "wrong"}))
+    f.write_text(json.dumps({"pid": 0, "port": server.port, "token": "wrong"}), encoding="utf-8")
     assert not launcher._hand_over(None)
     import socket
 
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         free = s.getsockname()[1]
-    f.write_text(json.dumps({"pid": 0, "port": free, "token": server.token}))
+    f.write_text(json.dumps({"pid": 0, "port": free, "token": server.token}), encoding="utf-8")
     assert not launcher._hand_over(None, timeout=2)
     # the file belongs to whoever wrote it: another instance's entry is left alone on exit
     launcher._release_instance()

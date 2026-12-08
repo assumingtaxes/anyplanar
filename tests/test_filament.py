@@ -23,7 +23,7 @@ def test_every_filament_has_its_p1s_profile():
     assert list(specs)[0] == "bambu_pla_basic"
     assert {"generic_tpu", "bambu_tpu_95a_hf", "bambu_tpu_90a"} <= set(specs)
     for fid, spec in specs.items():
-        prof = json.loads((paths.data_dir() / "vendor" / "bambustudio" / "flattened" / spec["vendor_file"]).read_text())
+        prof = json.loads((paths.data_dir() / "vendor" / "bambustudio" / "flattened" / spec["vendor_file"]).read_text(encoding="utf-8"))
         assert prof["name"] == spec["vendor_profile"], fid
         assert P1S in prof["compatible_printers"], fid  # Bambu Studio offers it for this printer
         limit = float(str(prof["filament_max_volumetric_speed"][0]))
@@ -37,8 +37,8 @@ def test_tpu_slices_with_its_own_profile_and_gyroid_infill(tmp_path):
     assert bs.process_overrides(tpu)["sparse_infill_pattern"] == "gyroid"
     assert "sparse_infill_pattern" not in bs.process_overrides(engine.Options())
     machine, process, fil = bs.write_profiles(tmp_path, tpu)
-    assert json.loads(fil.read_text())["name"] == "Generic TPU"
-    assert json.loads(process.read_text())["sparse_infill_pattern"] == "gyroid"
+    assert json.loads(fil.read_text(encoding="utf-8"))["name"] == "Generic TPU"
+    assert json.loads(process.read_text(encoding="utf-8"))["sparse_infill_pattern"] == "gyroid"
     assert bs.project_settings(tpu, "hook")["filament_settings_id"] == ["Generic TPU"]
     app = bs.SlicerApp("prusa", ["prusa-slicer"], "prusa-slicer")
     cmd, _ = bs.slice_command(app, tmp_path / "w.3mf", tmp_path, (machine, process, fil), "Textured PEI Plate",
@@ -86,7 +86,7 @@ def test_tpu_ramp_never_melts_faster_than_tpu_can(tmp_path, monkeypatch):
     engine.prepare(job)
     app = bs.SlicerApp("prusa", [shutil.which("prusa-slicer")], "prusa-slicer")
     sliced = bs.slice_model(app, job.dir / "warped.3mf", job.dir, job.options, prepared=job.meta["prepared"])
-    text, rep = engine.finish_text(job, sliced.read_text())
+    text, rep = engine.finish_text(job, sliced.read_text(encoding="utf-8"))
     assert rep["check"]["ok"]
     area = math.pi * 0.875 ** 2
     # F is the speed along the whole move, Z included, so the plastic per second is per 3D mm

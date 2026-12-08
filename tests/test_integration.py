@@ -33,14 +33,14 @@ def prepared(home):
 def test_profiles_keep_vendor_settings_and_apply_options(home):
     opts = engine.Options(infill_percent=25, supports=True)
     m, p, f = bs.write_profiles(home / "profiles", opts)
-    proc = json.loads(p.read_text())
+    proc = json.loads(p.read_text(encoding="utf-8"))
     assert proc["sparse_infill_density"] == "25%" and proc["enable_support"] == "1"
     assert int(proc["top_shell_layers"]) >= 4 and proc["top_shell_thickness"] == "0"
     # the solid top is exactly what anyplanar counted (the top skin the user chose), even when
     # that is fewer layers than the vendor profile has: no minimum thickness adds more
     _, p2, _ = bs.write_profiles(home / "p2", opts, {"top_shell_layers": 3})
-    assert json.loads(p2.read_text())["top_shell_layers"] == "3"
-    assert json.loads(m.read_text())["name"] and json.loads(f.read_text())["name"]
+    assert json.loads(p2.read_text(encoding="utf-8"))["top_shell_layers"] == "3"
+    assert json.loads(m.read_text(encoding="utf-8"))["name"] and json.loads(f.read_text(encoding="utf-8"))["name"]
 
 
 def test_flat_copy_is_a_normal_print_with_the_users_choices(home):
@@ -57,7 +57,7 @@ def test_flat_copy_is_a_normal_print_with_the_users_choices(home):
     assert bs.flat_overrides(engine.Options(), {"top_shell_layers": 3})["top_shell_thickness"] == "0"
     assert bs.flat_overrides(engine.Options(), {"top_shell_layers": 12})["top_shell_layers"] == "12"
     _, proc, _ = bs.write_profiles(home / "flat", engine.Options(), flat=True)
-    proc = json.loads(proc.read_text())
+    proc = json.loads(proc.read_text(encoding="utf-8"))
     squashed_only = set(bs.process_overrides(engine.Options())) - set(flat)
     assert "enable_arc_fitting" in squashed_only
     for k in squashed_only:
@@ -151,17 +151,17 @@ def test_editable_project_has_bambu_structure(prepared, home):
 def test_postprocess_leaves_unrelated_gcode_alone(home):
     g = home / "other.gcode"
     text = "; other print\nG28\nG1 X10 Y10 Z0.2 F3000\nG1 X20 Y10 E1\n"
-    g.write_text(text)
+    g.write_text(text, encoding="utf-8")
     assert postprocess.main([str(g)]) == 0
-    assert g.read_text() == text
+    assert g.read_text(encoding="utf-8") == text
 
 
 def test_postprocess_reports_a_missing_job(home, capsys):
     g = home / "x.gcode"
-    g.write_text("G28\n")
+    g.write_text("G28\n", encoding="utf-8")
     assert postprocess.main(["--job", str(home / "nope"), str(g)]) == 1
     assert "anyplanar:" in capsys.readouterr().err
-    assert g.read_text() == "G28\n"
+    assert g.read_text(encoding="utf-8") == "G28\n"
 
 
 @pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
@@ -170,9 +170,9 @@ def test_postprocess_smooths_matching_gcode_in_place(prepared, home):
     sliced = bs.slice_model(app, prepared.dir / "warped.3mf", prepared.dir, prepared.options)
     g = home / "hook.gcode"
     shutil.copy(sliced, g)
-    before = g.read_text()
+    before = g.read_text(encoding="utf-8")
     assert postprocess.main([str(g)]) == 0  # found by footprint, no --job needed
-    after = g.read_text()
+    after = g.read_text(encoding="utf-8")
     assert after != before and engine.Job.open(prepared.id).meta["status"] == "done"
 
 
@@ -187,7 +187,7 @@ def test_bambu_machine_moves_are_left_alone(prepared, home):
     wipe = ["G0 X128 Y261 Z-1.5 F20000", "G0 X125 Y259.5 Z-1.01", "G2 I0.5 J0 F300", "G2 I0.5 J0 F3000",
             "G0 Z5 F1200"]
     out, layers, z, x, y, zs = [], 0, None, 0.0, 0.0, set()
-    for ln in sliced.read_text().splitlines():
+    for ln in sliced.read_text(encoding="utf-8").splitlines():
         if ln.startswith(";LAYER_CHANGE") and not layers:
             out += wipe
         out.append(ln)
@@ -233,7 +233,7 @@ def test_bambu_end_of_print_lift_follows_the_curved_top(home):
     engine.analyze(job, engine.Options())
     engine.prepare(job)
     app = bs.SlicerApp("prusa", [shutil.which("prusa-slicer")], "prusa-slicer")
-    src = bs.slice_model(app, job.dir / "warped.3mf", job.dir, job.options).read_text().splitlines()
+    src = bs.slice_model(app, job.dir / "warped.3mf", job.dir, job.options).read_text(encoding="utf-8").splitlines()
     last = max(i for i, ln in enumerate(src) if ln.startswith("G1 X") and " E" in ln and " E-" not in ln)
     x, y = (float(w[1:]) for w in src[last].split()[1:3])
     z = max(float(ln[3:]) for ln in src[:last] if ln.startswith(";Z:"))

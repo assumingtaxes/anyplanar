@@ -201,7 +201,7 @@ def test_dome_prints_the_middle_last_and_clears_the_head(tmp_path, monkeypatch):
     engine.prepare(job)
     app = bs.SlicerApp("prusa", [shutil.which("prusa-slicer")], "prusa-slicer")
     sliced = bs.slice_model(app, job.dir / "warped.3mf", job.dir, job.options, prepared=job.meta["prepared"])
-    text, rep = engine.finish_text(job, sliced.read_text())
+    text, rep = engine.finish_text(job, sliced.read_text(encoding="utf-8"))
     assert rep["check"]["ok"], rep["check"]["problems"]
     f = job.field()
     moves = [ln.move for ln in G.parse(text) if ln.move is not None]

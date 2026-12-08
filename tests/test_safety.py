@@ -1,6 +1,8 @@
 """The final safety check must catch a nozzle or head that would hit printed material, and the
 batched unwarp must give the same moves as the per-move reference."""
 
+from dataclasses import replace
+
 import numpy as np
 
 from anyplanar import engine, testmodels
@@ -61,6 +63,42 @@ def test_tip_is_checked_where_it_goes_not_where_it_already_is():
     back = G.Line("", G.Move(100, 105, 2.4, 100, 100.15, 2.0, e=0.0, layer=1), modified=True)
     r = check_program(raised + [back], head, expected_max_z=3.0, max_slope_deg=0.0)
     assert not r.ok and r.collision_points > 0 and r.worst_collision_mm > 0.06
+
+
+def test_a_wipe_after_the_layer_marker_belongs_to_the_layer_it_wipes():
+    # Bambu Studio writes "; CHANGE_LAYER", then wipes back down the line it has just printed, at
+    # that layer's height, and only then lifts. Counted in the new layer, the wipe went "under"
+    # the layer it was wiping on a 29 deg flank by the height grid's rounding (the user's board
+    # at Z 300 %: 0.170 mm with 0.167 allowed, 0.1.13).
+    k = np.tan(np.radians(29.4)) / np.sqrt(2)  # bent: the layers rise along (1, 1)
+    src = ["G90", "M83"]
+    for n in range(10):
+        z = round(0.2 * (n + 1), 3)
+        src += ["; CHANGE_LAYER", f"; Z_HEIGHT: {z:g}", "; LAYER_HEIGHT: 0.2"]
+        if n:
+            src += ["; WIPE_START", "G1 X100.5 Y100.5 E-.3 F24000", "G1 X100 Y100 E-.1", "; WIPE_END",
+                    "G1 E-.04 F1800", f"G1 Z{z + 0.4:g} F30000", f"G1 Z{z:g}", "G1 E.44 F1800"]
+        else:
+            src += [f"G1 X100 Y100 Z{z:g} F12000"]
+        src += ["; FEATURE: Internal solid infill", "G1 X101 Y101 E.05 F3000"]  # straight up the flank
+
+    def bent(lines, wipe_layer=0):
+        out = []
+        for ln in lines:
+            m = ln.move
+            if m is not None and m.x0 > 50:
+                m = replace(m, z0=m.z0 + k * (m.x0 + m.y0 - 200), z1=m.z1 + k * (m.x1 + m.y1 - 200),
+                            layer=m.layer + (wipe_layer if m.e < 0 and m.xy_length > 0 else 0))
+                ln = G.Line(ln.raw, m, modified=True)
+            out.append(ln)
+        return out
+
+    lines = G.parse("\n".join(src) + "\n")
+    head = engine.head_model("careful")
+    r = check_program(bent(lines), head, expected_max_z=4.0, max_slope_deg=32.0)
+    assert r.ok, r.problems
+    r = check_program(bent(lines, wipe_layer=1), head, expected_max_z=4.0, max_slope_deg=32.0)
+    assert not r.ok and 0.167 < r.worst_collision_mm < 0.2  # how 0.1.13 counted it
 
 
 def test_check_catches_body_box_hits():

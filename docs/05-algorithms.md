@@ -38,9 +38,21 @@ bead of thickness t on top of what is there, so the material near the nozzle is 
 
   T(p) ≤ T(q) + C(q − p) + t   ∀ q  ⇔  **T ≤ erosion(T; C) + t**,  and T ≤ S.
 
-The largest such T is the fixpoint of T ← min(S, erode(T, C) + t), iterated until the max change < tol
-(typically < 10 iterations; it is monotone decreasing and bounded, so it converges). The reflection of C is
-handled by `reflect=True` in the component filter.
+The largest such T is the fixpoint of T ← min(S, erode(T, C) + t), iterated until nothing changes (it is
+monotone decreasing and bounded, so it converges). The reflection of C is handled by `reflect=True` in the
+component filters. Up to 0.1.14 the loop stopped once a pass lowered no cell by more than 1e-6 mm; on
+slope_steps that left 117 cells 1 to 3 units in the last place (at most 5e-15 mm) above the fixpoint, the
+only sample where it showed.
+
+Only the tip flat (a disk of 1 or 2 cells) moves T in small steps, a cell or two per pass, so it runs on its
+own until it settles; then the rest of the head makes one pass, and the two repeat until a pass of the rest
+moves nothing. Components that a chain of the flat's steps reaches as low (the cone beyond the flat, the
+heater clip, the hotend fan) never decide the minimum at the fixpoint and are left out (`_envelope_plan`).
+A pass can only lower a cell near one that dropped since the component last read it, so each pass works on
+4 mm tiles: those within the component's reach of a tile that changed, and for the rest of the head only
+those where the lowest T it reaches, plus its height and t, is below the tile's highest T (`_Relax`). Each
+pass leaves T bit for bit as a pass over the whole grid would. On the Dome at 400 % (976 × 976 cells) the
+envelope takes about 0.6 s.
 
 **How steep, on the grid.** Each ring of cells gets C at its inner edge (conservative), so on the 0.25 mm
 analysis grid the tip flat (r_f = 0.3 mm, C = 0) holds every cell within 0.5 mm: with t = 0.2 the top may rise
@@ -59,10 +71,15 @@ C is a min over components, each either a **disk** of radius ρ at height h_ρ (
 
   dilate(H; −C) = max over components k of [ maxfilter_k(H) − h_k ]
 
-and each component filter is cheap: boxes are separable 1-D sliding windows (`_window_1d`, O(N) per axis
-with `scipy.ndimage.maximum_filter1d` on shifted windows); disks ≤ 12 cells use an exact footprint; bigger
-disks are replaced by a conservative union of rectangles (`_disk_as_strips`). Verified against brute-force
-max over all offsets in `tests/test_clearance.py`.
+and each component filter is cheap. A window [lo, hi] along one axis is taken by doubling: the min (or max)
+over 2, 4, 8 … neighbours, each from two of the step before, then any window from two overlapping powers of
+two, so log2(width) + 1 passes over the grid whatever its offset, the steps shared by every window along the
+same axis (`_range_filters`). A box is a window along X, then one along Y. A disk is one window per row (a
+digital disk's rows are runs centred on its axis), the rows' windows shared by every disk of the cone; disks
+over 12 cells are replaced by a conservative union of rectangles (`_disk_as_strips`). A component that
+another covers at the same height or lower never decides the result and is left out (`_undominated`). A
+min or max doesn't round, so every filter gives exactly the values of the plain one (scipy's footprint and
+1-D filters up to 0.1.14). Verified against brute-force max over all offsets in `tests/test_clearance.py`.
 
 ### 2.5 Rotation search
 
@@ -153,7 +170,12 @@ printable. So the plan is made in passes (`max_curved_passes`, 2 by default):
    layer the printed height is H = min(S, real z of that layer) on the part. Every head component of §2.4
    must clear it: max-filter(H) − h_comp − allowance against the nozzle's height where the layer adds
    material. If anything is more than 0.05 mm short, the field is built again with one pass fewer
-   (`report["dropped_passes"]`).
+   (`report["dropped_passes"]`). A layer only changes the cells it adds to, and a column that has
+   reached S above its last knot never changes again, so each layer is worked out over the cells that
+   still can. On tiles of 4 × 4 cells, the highest printed cell within a component's reach, less its
+   height and the allowance, against the lowest nozzle on the tile, bounds what the component can find
+   there: what can't beat the worst so far is left out, the rest is computed exactly, and the result is
+   the plain filter's bit for bit (`LayerReach`). On the Dome at 400 % its 77 layers take about 9 s.
 
 A column is then a chain of knots: identity up to z_b, pass 1's band and its share of the skin to
 (T₁, Z₁′), and on top of it pass 2's band and its share of the skin (th real, b slicer). Above the last

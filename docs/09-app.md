@@ -124,10 +124,10 @@ to 0.17 mm deep": a false alarm about Bambu Studio's wipe at each layer change, 
 
 Scaling all three keeps the slopes but not the room under the print head: the Dome at 200 %
 (120 mm across, 22 mm tall) is only 36 % in reach, against all of it at 100 %, because the head's
-fan ducts would touch its taller top (at 400 %, 240 mm across, 18 %). Bigger models also take
-longer to check, most of it planning the curved layers: the Dome takes 3 seconds at 100 %, 30 at
-200 % and about 9 minutes at 400 %. Shallow ones stay quick: the Corrugated sample at 200 % (100 ×
-60 mm) takes a few seconds.
+fan ducts would touch its taller top (at 400 %, 240 mm across, 18 %). Bigger models take longer
+to check, most of it planning the curved layers: the Dome takes under half a second at 100 %, 2
+seconds at 200 % and about 18 at 400 %, and the Corrugated sample at 200 % (100 × 60 mm) 2 seconds.
+Up to 0.1.14 the Dome took 3 seconds, 30 and about 9 minutes, and the Corrugated sample 3.
 
 Expect the smooth print to take longer: in PLA the flat ramp takes about 13 minutes in Bambu Studio's
 estimate and the smooth one about 16 with *Grip* ironing, 20½ with *Smooth* (0.1.10's estimates; 20 and

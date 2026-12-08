@@ -157,9 +157,9 @@ def check_flat(app, job, fil: dict, work: Path) -> int:
         sliced = bs.slice_model(app, model, job.dir / "flat", job.options, prepared=prepared, flat=True)
     except bs.SliceError as e:
         print(f"FAILED to slice the flat copy: {e}")
-        print("command:", (job.dir / "flat" / "slice_command.txt").read_text())
+        print("command:", (job.dir / "flat" / "slice_command.txt").read_text(encoding="utf-8"))
         print("--- Bambu Studio log ---")
-        print((job.dir / "flat" / "slice_log.txt").read_text(errors="replace")[-6000:])
+        print((job.dir / "flat" / "slice_log.txt").read_text(encoding="utf-8", errors="replace")[-6000:])
         return 1
     out = engine.finish_flat(job, sliced, work / "out")
     objects, gcode, ps = 0, "", {}
@@ -277,9 +277,9 @@ def main(argv: list[str]) -> int:
         except bs.SliceError as e:
             failed += 1
             print(f"FAILED to slice: {e}")
-            print("command:", (job.dir / "slice_command.txt").read_text())
+            print("command:", (job.dir / "slice_command.txt").read_text(encoding="utf-8"))
             print("--- Bambu Studio log ---")
-            print((job.dir / "slice_log.txt").read_text(errors="replace")[-6000:])
+            print((job.dir / "slice_log.txt").read_text(encoding="utf-8", errors="replace")[-6000:])
             continue
         print(f"sliced in {time.time() - t0:.0f} s -> {sliced.name}")
         try:
@@ -358,7 +358,7 @@ def main(argv: list[str]) -> int:
         top_log = job.dir / "top_lines.txt"
         print(f"top shell layers: {prep.get('top_shell_layers')}; fall line {prep.get('fall_line')}; "
               f"fill direction {prep.get('infill_direction')}; "
-              f"{top_log.read_text().strip() if top_log.exists() else 'top lines not turned'}; "
+              f"{top_log.read_text(encoding='utf-8').strip() if top_log.exists() else 'top lines not turned'}; "
               f"finished top lines vs fall line: {res.get('top_lines_vs_fall_line_deg')} deg")
         if align:
             print(f"top lines: {top_line_travel(job, gcode)}")

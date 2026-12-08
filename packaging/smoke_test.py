@@ -23,9 +23,9 @@ def main(exe: str) -> int:
     tmp = Path(tempfile.mkdtemp())
     env = dict(os.environ, ANYPLANAR_HOME=str(tmp / "home"), ANYPLANAR_OUTPUT=str(tmp / "out"))
     g = tmp / "other.gcode"
-    g.write_text("G28\nG1 X10 Y10 Z0.2 F3000\n")
+    g.write_text("G28\nG1 X10 Y10 Z0.2 F3000\n", encoding="utf-8")
     r = subprocess.run([exe, "--postprocess", str(g)], env=env, timeout=300)
-    assert r.returncode == 0 and g.read_text() == "G28\nG1 X10 Y10 Z0.2 F3000\n", "hook pass-through failed"
+    assert r.returncode == 0 and g.read_text(encoding="utf-8") == "G28\nG1 X10 Y10 Z0.2 F3000\n", "hook pass-through failed"
     print("hook: ok")
     port = 8799
     p = subprocess.Popen([exe, "--no-open", "--port", str(port)], env=env)

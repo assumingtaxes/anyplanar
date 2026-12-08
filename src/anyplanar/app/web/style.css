@@ -224,7 +224,9 @@ select, input[type=text], input[type=number] {
   height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); min-width: 0;
 }
 select:focus, input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px rgba(15, 154, 123, .18); }
-.opt select { max-width: 180px; }
+.opt select { max-width: 220px; flex: none; }  /* as wide as its choices, whatever the text beside it */
+.opt-wrap { flex-wrap: wrap; align-items: center; row-gap: 4px; }
+.opt-help { flex-basis: 100%; font-size: 12.5px; line-height: 1.4; }  /* a long note goes under the row */
 details.more summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--muted); list-style: none; display: flex; align-items: center; gap: 6px; }
 details.more summary::before { content: "›"; display: inline-block; transition: transform .15s; font-size: 18px; line-height: 1; }
 details.more[open] summary::before { transform: rotate(90deg); }

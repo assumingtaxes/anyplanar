@@ -267,9 +267,10 @@ function renderReview() {
           ${['off', 'grip', 'smooth'].map((m) => `<button type="button" data-ironing="${m}" class="${o.ironing === m ? 'on' : ''}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}
         </div>
       </div>
-      ${fils.length ? `<div class="opt">
-        <div class="opt-text"><b>Filament</b><small>${esc(fil ? fil.help : '')}</small></div>
+      ${fils.length ? `<div class="opt opt-wrap">
+        <div class="opt-text"><b>Filament</b></div>
         <select data-opt="filament" aria-label="Filament">${filOptions}</select>
+        <small class="opt-help">${esc(fil ? fil.help : '')}</small>
       </div>` : ''}
       <div class="opt">
         <div class="opt-text"><b>Plate</b></div>

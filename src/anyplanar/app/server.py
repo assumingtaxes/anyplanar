@@ -47,7 +47,7 @@ SLICED_EXT = (".gcode", ".gcode.3mf")
 # ----------------------------------------------------------------------------------------------
 def load_settings() -> dict:
     try:
-        return json.loads(paths.settings_file().read_text())
+        return json.loads(paths.settings_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
@@ -55,7 +55,7 @@ def load_settings() -> dict:
 def save_settings(s: dict) -> None:
     f = paths.settings_file()
     tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(s, indent=2))
+    tmp.write_text(json.dumps(s, indent=2), encoding="utf-8")
     tmp.replace(f)
 
 
@@ -212,7 +212,7 @@ def recent_jobs(limit: int = 8) -> list[dict]:
     out = []
     for f in sorted(paths.jobs_dir().glob("*/job.json"), reverse=True):
         try:
-            m = json.loads(f.read_text())
+            m = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if m.get("status") in ("new",):

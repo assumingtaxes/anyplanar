@@ -478,7 +478,7 @@ def _ramp(tmp_path, monkeypatch, **opts):
     engine.prepare(job)
     app = bs.SlicerApp("prusa", [shutil.which("prusa-slicer")], "prusa-slicer")
     return job, bs.slice_model(app, job.dir / "warped.3mf", job.dir, job.options,
-                               prepared=job.meta["prepared"]).read_text()
+                               prepared=job.meta["prepared"]).read_text(encoding="utf-8")
 
 
 @pytest.mark.skipif(shutil.which("prusa-slicer") is None, reason="needs a slicer")
@@ -555,4 +555,4 @@ def test_a_wrong_fill_direction_guess_is_measured_and_sliced_again(tmp_path, mon
     out = bs.slice_model(app, job.dir / "warped.3mf", job.dir, job.options, prepared=prep)
     got, coherence = bs.top_line_direction(out)
     assert bs.angle_between(got, prep["top_line_deg"]) <= 2 and coherence > 0.9
-    assert "slicing again" in (job.dir / "top_lines.txt").read_text()
+    assert "slicing again" in (job.dir / "top_lines.txt").read_text(encoding="utf-8")
